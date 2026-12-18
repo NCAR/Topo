@@ -141,7 +141,7 @@ program convterr
   character(len=10) :: time
 
 
-  type(option_s):: opts(37)
+  type(option_s):: opts(38)
   !               
   !                     long name                   has     | short | specified    | required
   !                                                 argument| name  | command line | argument
@@ -183,6 +183,7 @@ program convterr
   opts(35) = option_s( "gauss_smooth"              ,.true.    , '0'   ,.false.       ,.false.)
   opts(36) = option_s( "wedge_search"              ,.true.    , '2'   ,.false.       ,.false.)
   opts(37) = option_s( "crest_perp_angle"          ,.true.    , 'A'   ,.false.       ,.false.)
+  opts(38) = option_s( "ridge_pshift_tol"          ,.true.    , 'B'   ,.false.       ,.false.)
   
   ! END longopts
   ! If no options were committed
@@ -196,7 +197,7 @@ program convterr
   
   ! Process options one by one
   do
-    select case( getopt( "c:f:g:hi:o:prxy:vz1:t:du:n:q:a:sbl:mj:3:4:w:e:k:5:6:7:8:9:0:2:A:", opts ) ) ! opts is optional (for longopts only)
+    select case( getopt( "c:f:g:hi:o:prxy:vz1:t:du:n:q:a:sbl:mj:3:4:w:e:k:5:6:7:8:9:0:2:A:B:", opts ) ) ! opts is optional (for longopts only)
     case( char(0) )
       exit
     case( 'c' )
@@ -360,6 +361,13 @@ program convterr
       write(str,*) gauss_scale_smooth_cells
       command_line_arguments = TRIM(command_line_arguments)//' --gauss_smooth '//TRIM(ADJUSTL(str))
       opts(35)%specified = .true.
+   case( 'B' )
+      ! ridge_pshift_tol lives in module ridge_ana (public). Convergence
+      ! tolerance on pshift, in cells; 0 = off (original icnx==icen test).
+      read (optarg, *) ridge_pshift_tol
+      write(str,'(F12.4)') ridge_pshift_tol
+      command_line_arguments = TRIM(command_line_arguments)//' --ridge_pshift_tol '//TRIM(ADJUSTL(str))
+      opts(38)%specified = .true.
    case( 'A' )
       ! crest_perp_angle lives in module ridge_ana (public). Orientation
       ! tolerance, degrees, in the crest competition; 90 = off.
@@ -452,6 +460,7 @@ program convterr
   write(*,*) "profile_extend (ANISO_ANA_3)    = ",profile_extend
   write(*,*) "wedge_search (x nswx)           = ",wedge_search
   write(*,*) "crest_perp_angle (deg, 90=off)  = ",crest_perp_angle
+  write(*,*) "ridge_pshift_tol (cells, 0=off) = ",ridge_pshift_tol
   write(*,*) "gauss_smooth (box cells)        = ",gauss_scale_smooth_cells
   write(*,*) "gauss_scales (km)               = ",PACK( gauss_sigma_km, gauss_sigma_km > 0.0_r8 )
   write(*,*) "adaptive_window (c)             = ",PACK( adapt_c, adapt_c > 0.0_r8 )
@@ -628,6 +637,13 @@ program convterr
       write(*,*) "ynudge must be in [0,1], got ",ynudge_param
       stop
     end if
+    if (ridge_pshift_tol < 0.0_r8) then
+      write(*,*) "ridge_pshift_tol must be >= 0 cells (0 = off), got ",ridge_pshift_tol
+      stop
+    end if
+    if (ridge_pshift_tol > 0.0_r8 .and. ridge_iter <= 1) then
+      write(*,*) "ridge_pshift_tol needs ridge_iter > 1 to have any effect"
+    end if
     if (crest_perp_angle < 0.0_r8 .or. crest_perp_angle > 90.0_r8) then
       write(*,*) "crest_perp_angle must be in [0,90] degrees (90 = off), got ",crest_perp_angle
       stop
@@ -742,7 +758,10 @@ program convterr
   ! over ridge_window_ratio does not overwrite itself. Ratio 1.0 reproduces the
   ! historical file names exactly.
   !
-  if (lfind_ridges.and.ABS(ridge_window_ratio-1.0_r8)>1.0e-6_r8) then
+  ! ++jtb Dec 18 2026: always emitted now, like the other ridge tags, so the
+  ! window ratio is visible in every case name. Runs before this date have no
+  ! '_Rw' fragment when the ratio was 1.0.
+  if (lfind_ridges) then
      write( str, "('_Rw',i0.3)" ) NINT(100.0_r8*ridge_window_ratio)
      ofile = TRIM(ofile)//TRIM(str)
   end if
@@ -770,6 +789,13 @@ program convterr
   ! ANISO_ANA_3 reach: '_Px##' holding 10*profile_extend, always emitted.
   if (lfind_ridges) then
      write( str, "('_Px',i0.2)" ) NINT( 10.0_r8*profile_extend )
+     ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
+  end if
+
+  ! pshift convergence tolerance: '_Pt##' holding 10*ridge_pshift_tol,
+  ! always emitted; 00 is off (the original icnx==icen test).
+  if (lfind_ridges) then
+     write( str, "('_Pt',i0.2)" ) NINT( 10.0_r8*MAX(ridge_pshift_tol,0.0_r8) )
      ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
   end if
 
@@ -889,6 +915,7 @@ program convterr
   write(nml_log,*) "profile_extend (ANISO_ANA_3)    = ",profile_extend
   write(nml_log,*) "wedge_search (x nswx)           = ",wedge_search
   write(nml_log,*) "crest_perp_angle (deg, 90=off)  = ",crest_perp_angle
+  write(nml_log,*) "ridge_pshift_tol (cells, 0=off) = ",ridge_pshift_tol
   write(nml_log,*) "gauss_smooth (box cells)        = ",gauss_scale_smooth_cells
   write(nml_log,*) "gauss_scales (km)               = ",PACK( gauss_sigma_km, gauss_sigma_km > 0.0_r8 )
   write(nml_log,*) "adaptive_window (c)             = ",PACK( adapt_c, adapt_c > 0.0_r8 )

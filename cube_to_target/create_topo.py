@@ -29,6 +29,15 @@ def parse_arguments():
                              "gauss_scale_km (default 5, i.e. 5x5). 0, 1 or 2 "
                              "turn the smoothing off; even values are rounded "
                              "up to stay centred.")
+    parser.add_argument("--ridge_pshift_tol", type=float, default=None,
+                        help="Convergence tolerance on pshift, in cube cells. "
+                             "With this > 0 the ridge_iter loop continues "
+                             "while the final profile's peak is further than "
+                             "this from the crest line, instead of exiting "
+                             "when the centre stops moving. ridge_iter stays "
+                             "the hard cap. Use 2.0 or more -- 1.0 chases "
+                             "quantisation noise. 0 (default) = off. "
+                             "Tag '_Pt##'.")
     parser.add_argument("--crest_perp_angle", type=float, default=None,
                         help="Orientation tolerance in degrees for the crest "
                              "competition in paintridge2cube. When an "
@@ -79,13 +88,14 @@ def load_config(config_path):
 
 def ridge_window_tag(ridge_window_ratio):
     """
-    Build the '_Rw###' name fragment for a non-default ridge window ratio,
-    or '' when the ratio is the default 1.0.
+    Build the '_Rw###' name fragment. ++jtb Dec 18 2026: ALWAYS emitted, so
+    the default 1.0 now shows as '_Rw100'. Runs before this date have no
+    '_Rw' fragment when the ratio was 1.0.
 
     This must stay byte-identical to the tag cube_to_target.F90 appends to
     the output file name:
 
-        if (lfind_ridges.and.ABS(ridge_window_ratio-1.0_r8)>1.0e-6_r8) then
+        if (lfind_ridges) then
            write( str, "('_Rw',i0.3)" ) NINT(100.0_r8*ridge_window_ratio)
 
     Note floor(x+0.5) rather than round(): Python's round() is banker's
@@ -94,9 +104,8 @@ def ridge_window_tag(ridge_window_ratio):
     0.125, which would otherwise put the case directory and the netCDF file
     name out of step.
     """
-    if ridge_window_ratio is None or abs(ridge_window_ratio - 1.0) <= 1.0e-6:
-        return ""
-    return f"_Rw{int(math.floor(100.0 * ridge_window_ratio + 0.5)):03d}"
+    r = 1.0 if ridge_window_ratio is None else float(ridge_window_ratio)
+    return f"_Rw{int(math.floor(100.0 * r + 0.5)):03d}"
 
 def ridge_iter_tag(ridge_iter):
     """
@@ -133,6 +142,16 @@ def gauss_smooth_tag(gauss_smooth):
     """
     g = 5 if gauss_smooth is None else int(gauss_smooth)
     return f"_Gs{g:02d}"
+
+def pshift_tol_tag(ridge_pshift_tol):
+    """
+    '_Pt##' holding 10*ridge_pshift_tol. Always emitted. Must stay
+    byte-identical to the tag cube_to_target.F90 appends:
+
+        write( str, "('_Pt',i0.2)" ) NINT( 10.0_r8*MAX(ridge_pshift_tol,0.0_r8) )
+    """
+    t = 0.0 if ridge_pshift_tol is None else max(float(ridge_pshift_tol), 0.0)
+    return f"_Pt{int(math.floor(10.0 * t + 0.5)):02d}"
 
 def crest_perp_tag(crest_perp_angle):
     """
@@ -266,7 +285,7 @@ def gridInfo(grid):
 
     return Res
 
-def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, scrip_gll=None, yfac=None , development_diags=False, ridge_window_ratio=None, fine_smoothing_scale=None, ridge_iter=None, wedge_method=None, gauss_scales=None, adaptive_window=None, ynudge=None, profile_extend=None, gauss_smooth=None, wedge_search=None, crest_perp_angle=None ):
+def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, scrip_gll=None, yfac=None , development_diags=False, ridge_window_ratio=None, fine_smoothing_scale=None, ridge_iter=None, wedge_method=None, gauss_scales=None, adaptive_window=None, ynudge=None, profile_extend=None, gauss_smooth=None, wedge_search=None, crest_perp_angle=None, ridge_pshift_tol=None ):
     """
     Creates a command for subprocess.run, in this list form:
       Note:
@@ -363,6 +382,8 @@ def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, sc
         if int(gauss_smooth) != 5:
             command.append(f"--gauss_smooth={int(gauss_smooth)}")
 
+    if ridge_pshift_tol is not None and ridge_pshift_tol > 0.0:
+        command.append(f"--ridge_pshift_tol={ridge_pshift_tol}")
     if crest_perp_angle is not None and abs(crest_perp_angle - 90.0) > 1.0e-6:
         if not (0.0 <= crest_perp_angle <= 90.0):
             raise ValueError(
@@ -465,6 +486,10 @@ def main():
     else:
         gauss_smooth = config.get("gauss_smooth", None)
 
+    if args.ridge_pshift_tol is not None:
+        ridge_pshift_tol = args.ridge_pshift_tol
+    else:
+        ridge_pshift_tol = config.get("ridge_pshift_tol", None)
     if args.crest_perp_angle is not None:
         crest_perp_angle = args.crest_perp_angle
     else:
@@ -514,6 +539,7 @@ def main():
     print(f"Profile extend (ANISO_ANA_3): {profile_extend if profile_extend is not None else 2.0}")
     print(f"Wedge search window (x nswx): {wedge_search if wedge_search is not None else 1.0}")
     print(f"Crest perp angle (deg, 90=off): {crest_perp_angle if crest_perp_angle is not None else 90.0}")
+    print(f"pshift tol (cells, 0=off): {ridge_pshift_tol if ridge_pshift_tol is not None else 0.0}")
     print(f"gauss_scale smoothing box: {gauss_smooth if gauss_smooth is not None else 5}")
     print(f"Fine Smoothing Scale: {fine_smoothing_scale if fine_smoothing_scale else 'off'}")
     print(f"Tag: {tag}")
@@ -525,7 +551,7 @@ def main():
     # directory instead of recompiling over the previous run. At the
     # default ratio of 1.0 the tag is empty and case names are unchanged.
     #------------------------------------------------------------------
-    case = f"{ogrid}_Sco{smoothing_scale}" f"{fine_smoothing_tag(fine_smoothing_scale)}" f"{ridge_window_tag(ridge_window_ratio)}{ridge_iter_tag(ridge_iter)}{adaptive_window_tag(adaptive_window)}{wedge_method_tag(wedge_method)}{ynudge_tag(ynudge)}{profile_extend_tag(profile_extend)}{gauss_smooth_tag(gauss_smooth)}{wedge_search_tag(wedge_search)}{crest_perp_tag(crest_perp_angle)}_{tag}"
+    case = f"{ogrid}_Sco{smoothing_scale}" f"{fine_smoothing_tag(fine_smoothing_scale)}" f"{ridge_window_tag(ridge_window_ratio)}{ridge_iter_tag(ridge_iter)}{adaptive_window_tag(adaptive_window)}{wedge_method_tag(wedge_method)}{ynudge_tag(ynudge)}{profile_extend_tag(profile_extend)}{gauss_smooth_tag(gauss_smooth)}{wedge_search_tag(wedge_search)}{crest_perp_tag(crest_perp_angle)}{pshift_tol_tag(ridge_pshift_tol)}_{tag}"
     print(case)
     case_dir = os.path.join("..", "cases", case)
 
@@ -616,6 +642,7 @@ def main():
                              profile_extend=profile_extend,
                              wedge_search=wedge_search,
                              crest_perp_angle=crest_perp_angle,
+                             ridge_pshift_tol=ridge_pshift_tol,
                              gauss_smooth=gauss_smooth )
         
     subprocess.run(command, check=True)

@@ -43,6 +43,7 @@ public ridge_iter
 public profile_extend
 public wedge_search          ! ++jtb Nov 22 2026
 public crest_perp_angle      ! ++jtb Nov 26 2026
+public ridge_pshift_tol      ! ++jtb Nov 30 2026
 public danakil_span, danakil_cells
 public paint_wedge3        ! ++jtb Nov 21 2026
 public refine_nodos        ! ++jtb Nov 22 2026
@@ -385,6 +386,31 @@ public peak_type
     ! natural trial value. Requires one extra haloed cube array (QA, ~482 MB
     ! at ncube=3000), allocated only when the option is on.
     REAL(r8) :: crest_perp_angle = 90.0_r8
+    !
+    ! ++jtb Nov 30 2026: PSHIFT-BASED CONVERGENCE (--ridge_pshift_tol, cells).
+    !
+    ! The ridge_iter loop exits when the centre stops moving between passes
+    ! (icnx == icen). That asks "did ANISO_ANA move me this pass?", which
+    ! conflates two different profiles. What paintridge2cube depends on is that
+    ! the FINAL profile peaks at the crest line it draws -- i.e. that
+    ! pshift_rdg is ~0. The two disagree badly: at Rw050/Aw50, 80% of ridgelets
+    ! have |pshift| <= 0.5 while only 49% report istop = 1.
+    !
+    ! With ridge_pshift_tol > 0 the loop continues while |pshift| from the
+    ! profile ridgescales has just rebuilt exceeds the tolerance, up to the
+    ! ridge_iter cap. Only ~9% exceed 2 cells after two passes, so this costs
+    ! LESS than raising ridge_iter for everyone while chasing the ridgelets
+    ! that are actually misplaced.
+    !
+    ! Tolerance floor: xmn is a half-integer for odd nswx, so |pshift| can be
+    ! 0.5 at perfect convergence, and NINT quantisation adds another 0.5. Use
+    ! 2.0 or more; 1.0 would chase noise. 0 (default) = off, as before.
+    !
+    ! istop_rdg codes with this on: 1 converged (|pshift| <= tol), 2 cap,
+    ! 3 panel edge, 4 two-cycle, 5 profile-edge maximum (monotonic terrain, no
+    ! interior peak, can never converge), 6 stalled (centre not moving but
+    ! |pshift| still over tolerance).
+    REAL(r8) :: ridge_pshift_tol = 0.0_r8
     REAL(r8) :: paint_reach_crest = 1.0_r8 ! 0.5_r8   ! paintridge2cube
     REAL(r8) :: paint_reach_wedge = 1.0_r8 ! 0.5_r8   ! fleshout_block/profi, color_on_profi
 
@@ -660,6 +686,7 @@ subroutine find_ridges ( terr_dev, terr_raw, ncube, nhalo, nsw,     &
     INTEGER (KIND=int_kind) :: i,j,np,ncube_halo,ipanel,N,norx,nory,ip,ipk,npeaks,nswx
     INTEGER (KIND=int_kind) :: icen3,jcen3,m3                 ! ++jtb ANISO_ANA_3
     INTEGER (KIND=int_kind) :: ipkh3(1)                       ! ++jtb Nov 22 2026: pending shift
+    REAL(r8)                :: pshft                          ! ++jtb Nov 30 2026
     REAL(RPX), allocatable  :: sub3(:,:)                      ! ++jtb ANISO_ANA_3
 #ifdef DEBUGOUTPUT
     INTEGER (KIND=int_kind) :: idg
@@ -934,9 +961,30 @@ write(*,*) " SHAPE ", shape( peaks%i )
            if ( ridge_iter <= 1 ) exit
            icnx = NINT(1.*xspk(ipk) )
            jcnx = NINT(1.*yspk(ipk) )
-           if ( (icnx == icen) .and. (jcnx == jcen) ) then
-              istop_rdg(ipk) = 1          ! converged
-              exit
+
+           ! ++jtb Nov 30 2026: converge on pshift rather than on "did I move".
+           ! pshft is computed exactly as ridgeshift would, from the profile
+           ! ridgescales has just rebuilt at (ispk,jspk).
+           if ( ridge_pshift_tol > 0.0_r8 .and. nswx >= 1 ) then
+              ipkh3 = MAXLOC( rdg_profiles(1:nswx+1,ipk) )
+              pshft = REAL( ipkh3(1)-1, r8 ) - 0.5_r8*REAL( nswx, r8 )
+              if ( ABS(pshft) >= 0.5_r8*REAL(nswx,r8) - 0.01_r8 ) then
+                 istop_rdg(ipk) = 5       ! max on the profile edge: sloping
+                 exit                     ! terrain, no interior peak to find
+              end if
+              if ( ABS(pshft) <= ridge_pshift_tol ) then
+                 istop_rdg(ipk) = 1       ! converged: crest line is on the peak
+                 exit
+              end if
+              if ( (icnx == icen) .and. (jcnx == jcen) ) then
+                 istop_rdg(ipk) = 6       ! stalled: not moving, but still off
+                 exit
+              end if
+           else
+              if ( (icnx == icen) .and. (jcnx == jcen) ) then
+                 istop_rdg(ipk) = 1       ! converged (original test)
+                 exit
+              end if
            end if
            if ( (icnx == iprv) .and. (jcnx == jprv) ) then
               istop_rdg(ipk) = 4          ! 2-cycle: hopping between two centres
