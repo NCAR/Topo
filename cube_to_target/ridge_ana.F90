@@ -579,7 +579,7 @@ public peak_type
     ! 3 panel edge, 4 two-cycle, 5 profile-edge maximum (monotonic terrain, no
     ! interior peak, can never converge), 6 stalled (centre not moving but
     ! |pshift| still over tolerance).
-    REAL(r8) :: ridge_pshift_tol = 0.0_r8
+    REAL(r8) :: ridge_pshift_tol = 0.5_r8
     !
     ! ++jtb Dec 19 2026: COARSE-SCALE RIDGE PASS (three knobs, all off by
     ! default; with all three at 0 the code path is bit-for-bit as before).

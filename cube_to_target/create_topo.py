@@ -251,6 +251,8 @@ def lfw_relocate_tag(lfw_relocate):
     """
     return "_Lr1" if lfw_relocate else ""
 
+PSHIFT_TOL_DEFAULT = 0.5      # must match ridge_pshift_tol in ridge_ana.F90
+
 def pshift_tol_tag(ridge_pshift_tol):
     """
     '_Pt##' holding 10*ridge_pshift_tol. Always emitted. Must stay
@@ -258,7 +260,10 @@ def pshift_tol_tag(ridge_pshift_tol):
 
         write( str, "('_Pt',i0.2)" ) NINT( 10.0_r8*MAX(ridge_pshift_tol,0.0_r8) )
     """
-    t = 0.0 if ridge_pshift_tol is None else max(float(ridge_pshift_tol), 0.0)
+    # ++jtb Dec 22 2026: default 0.5, matching ridge_pshift_tol in ridge_ana.
+    # Pt05 reaches |pshift|<=0.5 for 90.1% of ridgelets in 1.43 passes, where
+    # Pt20 needed 3.02 forced passes to reach 87.9% (v317_e03 vs v317_e02).
+    t = PSHIFT_TOL_DEFAULT if ridge_pshift_tol is None else max(float(ridge_pshift_tol), 0.0)
     return f"_Pt{int(math.floor(10.0 * t + 0.5)):02d}"
 
 def crest_perp_tag(crest_perp_angle):
@@ -497,8 +502,10 @@ def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, sc
         command.append(f"--coarse_seed_block={int(coarse_seed_block)}")
     if sigma_floor is not None and sigma_floor > 0.0:
         command.append(f"--sigma_floor={sigma_floor}")
-    if ridge_pshift_tol is not None and ridge_pshift_tol > 0.0:
-        command.append(f"--ridge_pshift_tol={ridge_pshift_tol}")
+    # Always passed explicitly, so the _Pt tag and the binary can never disagree.
+    tol = PSHIFT_TOL_DEFAULT if ridge_pshift_tol is None else ridge_pshift_tol
+    if tol > 0.0:
+        command.append(f"--ridge_pshift_tol={tol}")
     if lfw_relocate:
         command.append("--lfw_relocate")
     if lfw_shapes:
