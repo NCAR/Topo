@@ -13,6 +13,7 @@ program convterr
   use shr_kind_mod, only: r8 => shr_kind_r8
   use smooth_topo_cube_sph
   use ridge_ana
+  use smooth_topo_cube_sph, only: geoloc_smooth   ! ++jtb Dec 22 2026
   use ridge_utils, only: wedge_method, ynudge_param
   use shared_vars
   use reconstruct
@@ -141,7 +142,7 @@ program convterr
   character(len=10) :: time
 
 
-  type(option_s):: opts(45)
+  type(option_s):: opts(46)
   !               
   !                     long name                   has     | short | specified    | required
   !                                                 argument| name  | command line | argument
@@ -191,6 +192,7 @@ program convterr
   opts(43) = option_s( "lfw_shapes"                ,.false.   , 'G'   ,.false.       ,.false.)
   opts(44) = option_s( "lfw_crest"                 ,.false.   , 'H'   ,.false.       ,.false.)
   opts(45) = option_s( "ridge_iter_min"            ,.true.    , 'I'   ,.false.       ,.false.)
+  opts(46) = option_s( "geoloc_smooth"             ,.true.    , 'J'   ,.false.       ,.false.)
   
   ! END longopts
   ! If no options were committed
@@ -204,7 +206,7 @@ program convterr
   
   ! Process options one by one
   do
-    select case( getopt( "c:f:g:hi:o:prxy:vz1:t:du:n:q:a:sbl:mj:3:4:w:e:k:5:6:7:8:9:0:2:A:B:C:D:E:FGHI:", opts ) ) ! opts is optional (for longopts only)
+    select case( getopt( "c:f:g:hi:o:prxy:vz1:t:du:n:q:a:sbl:mj:3:4:w:e:k:5:6:7:8:9:0:2:A:B:C:D:E:FGHI:J:", opts ) ) ! opts is optional (for longopts only)
     case( char(0) )
       exit
     case( 'c' )
@@ -389,6 +391,16 @@ program convterr
       write(str,'(F12.4)') sigma_floor
       command_line_arguments = TRIM(command_line_arguments)//' --sigma_floor '//TRIM(ADJUSTL(str))
       opts(41)%specified = .true.
+   case( 'J' )
+      ! geoloc_smooth lives in module smooth_topo_cube_sph (public). Blur, km,
+      ! applied to terr_dev to build geoloc_topo_dev: the field that decides
+      ! WHERE ridgelets are, which way they point, and how big every window
+      ! is. The SHAPE analysis (ANISO_ANA_3, the lowest-foot wedge) always
+      ! stays on raw terr_dev. 0 = off, and bit-for-bit with earlier code.
+      read (optarg, *) geoloc_smooth
+      write(str,'(F12.4)') geoloc_smooth
+      command_line_arguments = TRIM(command_line_arguments)//' --geoloc_smooth '//TRIM(ADJUSTL(str))
+      opts(46)%specified = .true.
    case( 'I' )
       ! ridge_iter_min lives in module ridge_ana (public). Minimum passes of
       ! the ridge_iter loop before the convergence exits are allowed to fire;
@@ -526,6 +538,7 @@ program convterr
   write(*,*) "lfw_shapes (T=LFW mxdis/hwdth)  = ",lfw_shapes
   write(*,*) "lfw_crest (T=A3 aniso/clngth)   = ",lfw_crest
   write(*,*) "ridge_iter_min (passes, 1=off)  = ",ridge_iter_min
+  write(*,*) "geoloc_smooth (km, 0=off)       = ",geoloc_smooth
   write(*,*) "gauss_smooth (box cells)        = ",gauss_scale_smooth_cells
   write(*,*) "gauss_scales (km)               = ",PACK( gauss_sigma_km, gauss_sigma_km > 0.0_r8 )
   write(*,*) "adaptive_window (c)             = ",PACK( adapt_c, adapt_c > 0.0_r8 )
@@ -712,6 +725,21 @@ program convterr
     end if
     if (lfw_shapes .and. profile_extend <= 1.0_r8) then
       write(*,*) "lfw_shapes needs profile_extend > 1 (ANISO_ANA_3 must run)"
+      STOP
+    end if
+    ! ++jtb Dec 22 2026: --coarse_seed_scale blurs the field the SEED SEARCH
+    ! scans; --geoloc_smooth blurs the field the seed search AND the whole
+    ! geolocation stage scan. Setting both means two different blurs fighting
+    ! over the same seed field, so refuse rather than silently pick one.
+    if (coarse_seed_scale > 0.0_r8 .and. geoloc_smooth > 0.0_r8) then
+      write(*,*) "--coarse_seed_scale and --geoloc_smooth cannot both be set:"
+      write(*,*) "  coarse_seed_scale = ",coarse_seed_scale," km blurs the SEED field only"
+      write(*,*) "  geoloc_smooth     = ",geoloc_smooth," km blurs the whole GEOLOC stage,"
+      write(*,*) "  which includes the seed search, so geoloc_smooth subsumes it."
+      STOP
+    end if
+    if (geoloc_smooth < 0.0_r8) then
+      write(*,*) "geoloc_smooth must be >= 0 km (0 = off), got ",geoloc_smooth
       STOP
     end if
     if (ridge_iter_min < 1) then
@@ -911,6 +939,11 @@ program convterr
   if (lfind_ridges.and.lfw_crest) then
      ofile = TRIM(ofile)//'_Lc1'
   end if
+  ! ++jtb Dec 22 2026: geoloc/shape split, emitted only when on
+  if (lfind_ridges.and.geoloc_smooth>0.0_r8) then
+     write( str, "('_Gd',i0.2)" ) NINT( geoloc_smooth )
+     ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
+  end if
   ! ++jtb Dec 21 2026: emitted only when >1, so default runs keep their names
   if (lfind_ridges.and.ridge_iter_min>1) then
      write( str, "('_Im',i0.2)" ) ridge_iter_min
@@ -1048,6 +1081,7 @@ program convterr
   write(nml_log,*) "lfw_shapes (T=LFW mxdis/hwdth)  = ",lfw_shapes
   write(nml_log,*) "lfw_crest (T=A3 aniso/clngth)   = ",lfw_crest
   write(nml_log,*) "ridge_iter_min (passes, 1=off)  = ",ridge_iter_min
+  write(nml_log,*) "geoloc_smooth (km, 0=off)       = ",geoloc_smooth
   write(nml_log,*) "gauss_smooth (box cells)        = ",gauss_scale_smooth_cells
   write(nml_log,*) "gauss_scales (km)               = ",PACK( gauss_sigma_km, gauss_sigma_km > 0.0_r8 )
   write(nml_log,*) "adaptive_window (c)             = ",PACK( adapt_c, adapt_c > 0.0_r8 )

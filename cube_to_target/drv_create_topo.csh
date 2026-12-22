@@ -20,4 +20,4 @@
 
 #cd /glade/work/juliob/Topo/MyTopo/cube_to_target
 
-./create_topo.py --ogrid=ne30pg3 --smoothing_scale=100 --fine_smoothing_scale=-1 --gauss_scales=6,7.5,9,12,18,25,37,50,75 --ridge_window_ratio=1.00 --adaptive_window=2.5 --profile_extend=2.0 --ridge_pshift_tol=0.5 --ridge_iter=5 --ynudge=0.0 --crest_perp_angle=45 --wedge_method=1 --wedge_search=0.0 --lfw_shapes --lfw_relocate --lfw_crest --ridge_iter_min=1 --tag=v317_e03
+./create_topo.py --ogrid=ne30pg3 --smoothing_scale=100 --fine_smoothing_scale=-1 --gauss_scales=6,7.5,9,12,18,25,37,50,75 --ridge_window_ratio=1.00 --adaptive_window=2.5 --profile_extend=2.0 --ridge_pshift_tol=2.0 --ridge_iter=5 --ynudge=0.0 --crest_perp_angle=45 --wedge_method=1 --wedge_search=0.0 --lfw_shapes --lfw_relocate --lfw_crest --ridge_iter_min=3 --geoloc_smooth=5.0 --tag=v318_e03

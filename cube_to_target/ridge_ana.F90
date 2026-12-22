@@ -10,6 +10,7 @@ use shr_kind_mod, only: r8 => shr_kind_r8
 use ridge_utils
 use smooth_topo_cube_sph, only : gauss_scale_km   ! ++jtb Nov 2026: adaptive ridge window
 use smooth_topo_cube_sph, only : gauss_blur_cube  ! ++jtb Dec 19 2026: coarse seed field
+use smooth_topo_cube_sph, only : geoloc_smooth, geoloc_topo_dev  ! ++jtb Dec 22 2026
 
 IMPLICIT NONE
 private
@@ -330,6 +331,27 @@ public peak_type
   ! 1 (default) = off, bit-for-bit with earlier code. Must not exceed
   ! ridge_iter, and needs ridge_iter > 1 to have any effect.
   integer                               :: ridge_iter_min = 1
+  !
+  ! ++jtb Dec 22 2026: GEOLOC / SHAPE SPLIT (--geoloc_smooth, tag '_Gd##').
+  ! Two fields instead of one:
+  !   geoloc_topo_dev  WHERE the ridgelet is and which way it points, and the
+  !                    scale that sizes every window: ANISO_ANA, ANISO_ANA_2,
+  !                    the seed search, and gauss_scale_km.
+  !   shape_topo_dev   WHAT its profile looks like: ANISO_ANA_3 and the
+  !                    lowest-foot wedge, hence mxdis/hwdth/riseq/fallq.
+  ! shape is always the raw terr_dev. geoloc is terr_dev blurred to
+  ! geoloc_smooth km, or terr_dev itself when geoloc_smooth <= 0.
+  !
+  ! Motivation: with ridge_pshift_tol = 0.5, 90.1% of ridgelets land within
+  ! half a cell, yet Pt05 and Pt20+Im03 still agree on only 57% of mxdis with
+  ! a mean crest separation of 1.20 cells. The ambiguity is about a cell wide
+  ! and does not shrink with the tolerance, which points at the FIELD the
+  ! crest is located on rather than at the stopping rule. A smoother field
+  ! has a better-defined maximum.
+  !
+  ! 0 (default) = off, geoloc => shape, bit-for-bit with earlier code.
+  ! geoloc_smooth and geoloc_topo_dev live in smooth_topo_cube_sph (see the
+  ! use statement at the top of this module).
   !
   ! ++jtb Dec 19 2026: RELOCATE (xspk,yspk) ONTO THE LOWEST-FOOT WEDGE APEX
   ! (--lfw_relocate, tag '_Lr#').
@@ -710,6 +732,10 @@ subroutine find_local_maxes ( terr_dev, ncube, nhalo, nsw, iopt_ridge_seed )
     DO np = 1, 6
      if ( coarse_seed_scale > 0.0_r8 ) then
         CALL CubedSphereFillHalo_Linear_extended(seed_fld, terr_dev_halo(:,:,np), np, ncube+1,nhalo)
+     else if ( geoloc_smooth > 0.0_r8 .and. allocated(geoloc_topo_dev) ) then
+        ! ++jtb Dec 22 2026: seeds are a GEOLOCATION question, so they are
+        ! found on the geoloc field like everything else that decides WHERE.
+        CALL CubedSphereFillHalo_Linear_extended(geoloc_topo_dev, terr_dev_halo(:,:,np), np, ncube+1,nhalo)
      else
         CALL CubedSphereFillHalo_Linear_extended(terr_dev, terr_dev_halo(:,:,np), np, ncube+1,nhalo)
      end if
@@ -889,7 +915,7 @@ subroutine find_ridges ( terr_dev, terr_raw, ncube, nhalo, nsw,     &
 !  Key INPUTS.
 !      NSW: = HALF-size of square window used for ridge analysis. Subsquares of
 !             topo are created and fed to ridge analysis scheme ANISO_ANA, e.g, 
-!                    suba    = terr_dev_halo_r4( i-nsw:i+nsw , j-nsw:j+nsw, np )
+!                    suba    = shape_dev_halo_r4( i-nsw:i+nsw , j-nsw:j+nsw, np )
 !             NSW winds up in file names, e.g., here where nsw=42
 !                    fv_0.9x1.25_nc3000_Nsw042_Nrs008_Co060_Fi001_20211102.nc
 !             The current thought (11/2021) is that NSW should be about 
@@ -941,7 +967,11 @@ subroutine find_ridges ( terr_dev, terr_raw, ncube, nhalo, nsw,     &
     REAL(RPX) ,                                            &
          DIMENSION(1-nhalo:ncube+nhalo, 1-nhalo:ncube+nhalo, 6) :: terr_halo_r4
     REAL(RPX) ,                                            &
-         DIMENSION(1-nhalo:ncube+nhalo, 1-nhalo:ncube+nhalo, 6) :: terr_dev_halo_r4
+         DIMENSION(1-nhalo:ncube+nhalo, 1-nhalo:ncube+nhalo, 6) :: shape_dev_halo_r4
+    ! ++jtb Dec 22 2026: the geolocation field. Same data as shape_dev_halo_r4
+    ! unless --geoloc_smooth is set.
+    REAL(RPX) ,                                            &
+         DIMENSION(1-nhalo:ncube+nhalo, 1-nhalo:ncube+nhalo, 6) :: geoloc_dev_halo_r4
 
     REAL(RPX) ,                                                          &
          DIMENSION(1-nhalo:ncube+nhalo )                          :: xv,yv,alph,beta
@@ -1033,8 +1063,26 @@ write(*,*) " SHAPE ", shape( peaks%i )
     agnom(1:ncube) = alph(1:ncube)
     bgnom(1:ncube) = beta(1:ncube)
 
-      terr_dev_halo_r4 = terr_dev_halo
+      shape_dev_halo_r4 = terr_dev_halo
       terr_halo_r4     = terr_halo
+
+      ! ++jtb Dec 22 2026: geoloc field. With geoloc_smooth <= 0 this is a
+      ! copy of the shape field, so the split is inert and bit-for-bit.
+      if ( geoloc_smooth > 0.0_r8 .and. allocated(geoloc_topo_dev) ) then
+         do np = 1, 6
+            CALL CubedSphereFillHalo_Linear_extended(geoloc_topo_dev, &
+                 terr_dev_halo(:,:,np), np, ncube+1, nhalo)
+         end do
+         geoloc_dev_halo_r4 = terr_dev_halo
+         ! terr_dev_halo was just overwritten; restore the SHAPE halo
+         do np = 1, 6
+            CALL CubedSphereFillHalo_Linear_extended(terr_dev, &
+                 terr_dev_halo(:,:,np), np, ncube+1, nhalo)
+         end do
+         shape_dev_halo_r4 = terr_dev_halo
+      else
+         geoloc_dev_halo_r4 = shape_dev_halo_r4
+      end if
 
 
       ncube_halo = size( terr_halo_r4, 1)
@@ -1144,7 +1192,7 @@ write(*,*) " SHAPE ", shape( peaks%i )
           rdg_profiles_x(:,ipk) = 0.d0 ; hnodes_list(:,ipk)   = 0.d0 ; xnodes_list(:,ipk)  = 0
         end if
 
-        suba    = terr_dev_halo_r4( icen-nswx:icen+nswx , jcen-nswx:jcen+nswx, np )
+        suba    = geoloc_dev_halo_r4( icen-nswx:icen+nswx , jcen-nswx:jcen+nswx, np )
         subarw  = terr_halo_r4( icen-nswx:icen+nswx , jcen-nswx:jcen+nswx, np )
         subx    = xv(icen-nswx:icen+nswx )
         suby    = yv(jcen-nswx:jcen+nswx )
@@ -1163,7 +1211,7 @@ write(*,*) " SHAPE ", shape( peaks%i )
         ! along a single ridge even after the seed->crest iteration converges.
         !
         ! gauss_scale_km is (ncube,ncube,6) with NO halo, unlike
-        ! terr_dev_halo_r4, so the read is guarded: a peak shifted off the panel
+        ! shape_dev_halo_r4, so the read is guarded: a peak shifted off the panel
         ! simply keeps the window it already has. Likewise when sigma = 0.
         !
         ! ridgescales rebuilds ridge, crest and ridge_x from suba, so clearing
@@ -1191,7 +1239,7 @@ write(*,*) " SHAPE ", shape( peaks%i )
           xnodes_list(:,ipk)    = 0
         end if
 
-        suba    = terr_dev_halo_r4( ispk-nswx:ispk+nswx , jspk-nswx:jspk+nswx, np )
+        suba    = geoloc_dev_halo_r4( ispk-nswx:ispk+nswx , jspk-nswx:jspk+nswx, np )
         call ANISO_ANA_2( SUBA,NSWx,IPK )
 
            niter_rdg(ipk) = iter_ridge
@@ -1279,7 +1327,7 @@ write(*,*) " SHAPE ", shape( peaks%i )
 #if 0
         allocate( suba( 2*PSW+1 , 2*PSW+1 ) )
         allocate( subrot( 2*PSW+1 , 2*PSW+1 ) )
-        suba    = terr_dev_halo_r4( ispk-PSW:ispk+PSW , jspk-PSW:jspk+PSW, np )
+        suba    = shape_dev_halo_r4( ispk-PSW:ispk+PSW , jspk-PSW:jspk+PSW, np )
         subrot  = rotbyx( suba, 2*PSW+1 , anglx(ipk) )
         where(subrot < -8000.) subrot=0.
         rdg_profiles_x(:,ipk) = sum( subrot( : , PSW-nsw/2:PSW+nsw/2 ) , 2 ) /(nsw+1) 
@@ -1319,7 +1367,7 @@ write(*,*) " SHAPE ", shape( peaks%i )
            ! Should never fail; if it does, leave ANISO_ANA_2's profile in place.
            if ( m3 >= nswx - nswx/2 ) then
               allocate( sub3( 2*m3+1, 2*m3+1 ) )
-              sub3 = terr_dev_halo_r4( icen3-m3:icen3+m3, jcen3-m3:jcen3+m3, np )
+              sub3 = shape_dev_halo_r4( icen3-m3:icen3+m3, jcen3-m3:jcen3+m3, np )
               call ANISO_ANA_3( sub3, m3, nswx, ipk )
               deallocate( sub3 )
            end if

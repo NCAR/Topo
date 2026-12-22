@@ -49,6 +49,18 @@ def parse_arguments():
                              "small-scale summit still be analysed with a "
                              "window wide enough to see the range. "
                              "0 (default) = off. Tag '_Sm##'.")
+    parser.add_argument("--geoloc_smooth", type=float, default=None,
+                        help="Gaussian blur, in km, applied to terr_dev to "
+                             "build geoloc_topo_dev: the field that decides "
+                             "WHERE ridgelets are, which way they point, and "
+                             "how big every window is (the seed search, "
+                             "gauss_scale_km, ANISO_ANA and ANISO_ANA_2). The "
+                             "SHAPE analysis -- ANISO_ANA_3 and the "
+                             "lowest-foot wedge, hence mxdis/hwdth/riseq/"
+                             "fallq -- always stays on raw terr_dev. Cannot "
+                             "be combined with --coarse_seed_scale, which "
+                             "this subsumes. 0 (default) = off, geoloc = "
+                             "shape, bit-for-bit. Tag '_Gd##'.")
     parser.add_argument("--ridge_iter_min", type=int, default=None,
                         help="Minimum passes of the ridge_iter loop before the "
                              "convergence exits may fire, so every ridgelet "
@@ -227,6 +239,17 @@ def coarse_seed_tags(coarse_seed_scale, coarse_seed_block, sigma_floor):
         t += f"_Sm{int(math.floor(float(sigma_floor) + 0.5)):02d}"
     return t
 
+def geoloc_smooth_tag(geoloc_smooth):
+    """
+    '_Gd##' when on, nothing when off. Must stay byte-identical to the tag
+    cube_to_target.F90 appends:
+
+        write( str, "('_Gd',i0.2)" ) NINT( geoloc_smooth )
+    """
+    if geoloc_smooth is None or float(geoloc_smooth) <= 0.0:
+        return ""
+    return f"_Gd{int(math.floor(float(geoloc_smooth) + 0.5)):02d}"
+
 def ridge_iter_min_tag(ridge_iter_min):
     """'_Im##' when >1, nothing when 1 or unset. Must match cube_to_target.F90."""
     if ridge_iter_min is None or int(ridge_iter_min) <= 1:
@@ -399,7 +422,7 @@ def gridInfo(grid):
     return Res
 
 def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, scrip_gll=None, yfac=None , development_diags=False, ridge_window_ratio=None, fine_smoothing_scale=None, ridge_iter=None, wedge_method=None, gauss_scales=None, adaptive_window=None, ynudge=None, profile_extend=None, gauss_smooth=None, wedge_search=None, crest_perp_angle=None, ridge_pshift_tol=None,
-                    coarse_seed_scale=None, coarse_seed_block=None, sigma_floor=None, lfw_relocate=False, lfw_shapes=False, lfw_crest=False, ridge_iter_min=None ):
+                    coarse_seed_scale=None, coarse_seed_block=None, sigma_floor=None, lfw_relocate=False, lfw_shapes=False, lfw_crest=False, ridge_iter_min=None, geoloc_smooth=None ):
     """
     Creates a command for subprocess.run, in this list form:
       Note:
@@ -514,6 +537,8 @@ def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, sc
         command.append("--lfw_crest")
     if ridge_iter_min is not None and int(ridge_iter_min) > 1:
         command.append(f"--ridge_iter_min={int(ridge_iter_min)}")
+    if geoloc_smooth is not None and float(geoloc_smooth) > 0.0:
+        command.append(f"--geoloc_smooth={geoloc_smooth}")
     if crest_perp_angle is not None and abs(crest_perp_angle - 90.0) > 1.0e-6:
         if not (0.0 <= crest_perp_angle <= 90.0):
             raise ValueError(
@@ -627,6 +652,8 @@ def main():
     lfw_crest         = bool(args.lfw_crest or config.get("lfw_crest", False))
     ridge_iter_min    = (args.ridge_iter_min if args.ridge_iter_min is not None
                          else config.get("ridge_iter_min", None))
+    geoloc_smooth     = (args.geoloc_smooth if args.geoloc_smooth is not None
+                         else config.get("geoloc_smooth", None))
     if args.ridge_pshift_tol is not None:
         ridge_pshift_tol = args.ridge_pshift_tol
     else:
@@ -686,6 +713,7 @@ def main():
     print(f"lfw_shapes (LFW mxdis/hwdth/riseq/fallq): {lfw_shapes}")
     print(f"lfw_crest (ANISO_ANA_3 aniso/clngth): {lfw_crest}")
     print(f"ridge_iter_min (passes, 1=off): {ridge_iter_min if ridge_iter_min is not None else 1}")
+    print(f"geoloc_smooth (km, 0=off): {geoloc_smooth if geoloc_smooth is not None else 0.0}")
     print(f"gauss_scale smoothing box: {gauss_smooth if gauss_smooth is not None else 5}")
     print(f"Fine Smoothing Scale: {fine_smoothing_scale if fine_smoothing_scale else 'off'}")
     print(f"Tag: {tag}")
@@ -697,7 +725,7 @@ def main():
     # directory instead of recompiling over the previous run. At the
     # default ratio of 1.0 the tag is empty and case names are unchanged.
     #------------------------------------------------------------------
-    case = f"{ogrid}_Sco{smoothing_scale}" f"{fine_smoothing_tag(fine_smoothing_scale)}" f"{ridge_window_tag(ridge_window_ratio)}{ridge_iter_tag(ridge_iter)}{adaptive_window_tag(adaptive_window)}{wedge_method_tag(wedge_method)}{ynudge_tag(ynudge)}{profile_extend_tag(profile_extend)}{gauss_smooth_tag(gauss_smooth)}{wedge_search_tag(wedge_search)}{crest_perp_tag(crest_perp_angle)}{pshift_tol_tag(ridge_pshift_tol)}{coarse_seed_tags(coarse_seed_scale, coarse_seed_block, sigma_floor)}{lfw_relocate_tag(lfw_relocate)}{lfw_shapes_tag(lfw_shapes)}{lfw_crest_tag(lfw_crest)}{ridge_iter_min_tag(ridge_iter_min)}_{tag}"
+    case = f"{ogrid}_Sco{smoothing_scale}" f"{fine_smoothing_tag(fine_smoothing_scale)}" f"{ridge_window_tag(ridge_window_ratio)}{ridge_iter_tag(ridge_iter)}{adaptive_window_tag(adaptive_window)}{wedge_method_tag(wedge_method)}{ynudge_tag(ynudge)}{profile_extend_tag(profile_extend)}{gauss_smooth_tag(gauss_smooth)}{wedge_search_tag(wedge_search)}{crest_perp_tag(crest_perp_angle)}{pshift_tol_tag(ridge_pshift_tol)}{coarse_seed_tags(coarse_seed_scale, coarse_seed_block, sigma_floor)}{lfw_relocate_tag(lfw_relocate)}{lfw_shapes_tag(lfw_shapes)}{lfw_crest_tag(lfw_crest)}{geoloc_smooth_tag(geoloc_smooth)}{ridge_iter_min_tag(ridge_iter_min)}_{tag}"
     print(case)
     case_dir = os.path.join("..", "cases", case)
 
@@ -796,6 +824,7 @@ def main():
                              lfw_shapes=lfw_shapes,
                              lfw_crest=lfw_crest,
                              ridge_iter_min=ridge_iter_min,
+                             geoloc_smooth=geoloc_smooth,
                              gauss_smooth=gauss_smooth )
         
     subprocess.run(command, check=True)

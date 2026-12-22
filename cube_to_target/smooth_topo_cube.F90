@@ -17,6 +17,10 @@ PRIVATE
 PUBLIC smooth_intermediate_topo_wrap
 PUBLIC gauss_sigma_km, max_gauss
 PUBLIC gauss_scale_km, gauss_strength, gauss_angle
+! ++jtb Dec 22 2026: GEOLOC / SHAPE split. Lives here, not in ridge_ana,
+! because gauss_scale_analysis is called from this module and ridge_ana
+! already uses it -- the other way round would be circular.
+PUBLIC geoloc_smooth, geoloc_topo_dev
 PUBLIC gauss_scale_smooth_cells
 PUBLIC gauss_blur_cube            ! ++jtb Dec 19 2026
 
@@ -43,6 +47,12 @@ PUBLIC gauss_blur_cube            ! ++jtb Dec 19 2026
   integer,  parameter :: max_gauss = 20
   real(r8)            :: gauss_sigma_km(max_gauss) = -1.0_r8
   real(r8), allocatable, dimension(:,:,:) :: gauss_scale_km, gauss_strength, gauss_angle
+  ! ++jtb Dec 22 2026: the field that decides WHERE ridgelets are and how big
+  ! every window is. terr_dev blurred to geoloc_smooth km, or unallocated when
+  ! geoloc_smooth <= 0, in which case every consumer falls back to terr_dev
+  ! and the split is inert.
+  real(r8)                                :: geoloc_smooth = 0.0_r8
+  real(r8), allocatable, dimension(:,:,:) :: geoloc_topo_dev
 
   !---------------------------------------------------------------------------
   ! ++jtb Nov 2026: box smoothing of gauss_scale_km, in the LOG of the scale.
@@ -421,7 +431,19 @@ CONTAINS
 
 
       ! ++jtb Nov 2026: index-space Gaussian ridge-scale analysis of the final terr_dev
-      if ( ANY( gauss_sigma_km > 0.0_r8 ) ) call gauss_scale_analysis( terr_dev, ncube )
+      ! ++jtb Dec 22 2026: build the geoloc field, then take the ridge-scale
+      ! ladder FROM IT, so every window in the analysis is sized by the same
+      ! field that locates the ridgelet.
+      if ( geoloc_smooth > 0.0_r8 ) then
+         allocate( geoloc_topo_dev(ncube,ncube,6) )
+         call gauss_blur_cube( terr_dev, ncube, geoloc_smooth, geoloc_topo_dev )
+         write(*,*) " GEOLOC/SHAPE: geoloc_topo_dev = terr_dev blurred to ", &
+                    geoloc_smooth," km; shape_topo_dev = raw terr_dev"
+         if ( ANY( gauss_sigma_km > 0.0_r8 ) ) &
+              call gauss_scale_analysis( geoloc_topo_dev, ncube )
+      else
+         if ( ANY( gauss_sigma_km > 0.0_r8 ) ) call gauss_scale_analysis( terr_dev, ncube )
+      end if
 
       if (stop_after_smoothing .OR. ldevelopment_diags) then
         if (lregional_refinement) then
