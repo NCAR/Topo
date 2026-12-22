@@ -141,7 +141,7 @@ program convterr
   character(len=10) :: time
 
 
-  type(option_s):: opts(38)
+  type(option_s):: opts(45)
   !               
   !                     long name                   has     | short | specified    | required
   !                                                 argument| name  | command line | argument
@@ -184,6 +184,13 @@ program convterr
   opts(36) = option_s( "wedge_search"              ,.true.    , '2'   ,.false.       ,.false.)
   opts(37) = option_s( "crest_perp_angle"          ,.true.    , 'A'   ,.false.       ,.false.)
   opts(38) = option_s( "ridge_pshift_tol"          ,.true.    , 'B'   ,.false.       ,.false.)
+  opts(39) = option_s( "coarse_seed_scale"         ,.true.    , 'C'   ,.false.       ,.false.)
+  opts(40) = option_s( "coarse_seed_block"         ,.true.    , 'D'   ,.false.       ,.false.)
+  opts(41) = option_s( "sigma_floor"               ,.true.    , 'E'   ,.false.       ,.false.)
+  opts(42) = option_s( "lfw_relocate"              ,.false.   , 'F'   ,.false.       ,.false.)
+  opts(43) = option_s( "lfw_shapes"                ,.false.   , 'G'   ,.false.       ,.false.)
+  opts(44) = option_s( "lfw_crest"                 ,.false.   , 'H'   ,.false.       ,.false.)
+  opts(45) = option_s( "ridge_iter_min"            ,.true.    , 'I'   ,.false.       ,.false.)
   
   ! END longopts
   ! If no options were committed
@@ -197,7 +204,7 @@ program convterr
   
   ! Process options one by one
   do
-    select case( getopt( "c:f:g:hi:o:prxy:vz1:t:du:n:q:a:sbl:mj:3:4:w:e:k:5:6:7:8:9:0:2:A:B:", opts ) ) ! opts is optional (for longopts only)
+    select case( getopt( "c:f:g:hi:o:prxy:vz1:t:du:n:q:a:sbl:mj:3:4:w:e:k:5:6:7:8:9:0:2:A:B:C:D:E:FGHI:", opts ) ) ! opts is optional (for longopts only)
     case( char(0) )
       exit
     case( 'c' )
@@ -361,6 +368,57 @@ program convterr
       write(str,*) gauss_scale_smooth_cells
       command_line_arguments = TRIM(command_line_arguments)//' --gauss_smooth '//TRIM(ADJUSTL(str))
       opts(35)%specified = .true.
+   case( 'C' )
+      ! coarse_seed_scale lives in module ridge_ana (public). Gaussian sigma,
+      ! km, for blurring terr_dev BEFORE the seed search only; 0 = off.
+      read (optarg, *) coarse_seed_scale
+      write(str,'(F12.4)') coarse_seed_scale
+      command_line_arguments = TRIM(command_line_arguments)//' --coarse_seed_scale '//TRIM(ADJUSTL(str))
+      opts(39)%specified = .true.
+   case( 'D' )
+      ! coarse_seed_block lives in module ridge_ana (public). Seed block size
+      ! in cells, overriding MAX(4,NINT(nsw/8)); 0 = off.
+      read (optarg, *) coarse_seed_block
+      write(str,*) coarse_seed_block
+      command_line_arguments = TRIM(command_line_arguments)//' --coarse_seed_block '//TRIM(ADJUSTL(str))
+      opts(40)%specified = .true.
+   case( 'E' )
+      ! sigma_floor lives in module ridge_ana (public). Floor, km, on the
+      ! gauss_scale that sizes the adaptive window; 0 = off.
+      read (optarg, *) sigma_floor
+      write(str,'(F12.4)') sigma_floor
+      command_line_arguments = TRIM(command_line_arguments)//' --sigma_floor '//TRIM(ADJUSTL(str))
+      opts(41)%specified = .true.
+   case( 'I' )
+      ! ridge_iter_min lives in module ridge_ana (public). Minimum passes of
+      ! the ridge_iter loop before the convergence exits are allowed to fire;
+      ! 1 (default) = off, bit-for-bit with earlier code.
+      read (optarg, *) ridge_iter_min
+      write(str,*) ridge_iter_min
+      command_line_arguments = TRIM(command_line_arguments)//' --ridge_iter_min '//TRIM(ADJUSTL(str))
+      opts(45)%specified = .true.
+   case( 'H' )
+      ! lfw_crest lives in module ridge_ana (public). Bare flag: recompute
+      ! aniso and clngth in ANISO_ANA_3 over the lowest-foot wedge's span.
+      ! Absent = off, and bit-for-bit with earlier code.
+      lfw_crest = .TRUE.
+      command_line_arguments = TRIM(command_line_arguments)//' --lfw_crest '
+      opts(44)%specified = .true.
+   case( 'G' )
+      ! lfw_shapes lives in module ridge_ana (public). Bare flag: take mxdis,
+      ! hwdth, riseq and fallq from the lowest-foot wedge in ANISO_ANA_3
+      ! instead of ANISO_ANA_2's wedge. Absent = off, and bit-for-bit with
+      ! earlier code.
+      lfw_shapes = .TRUE.
+      command_line_arguments = TRIM(command_line_arguments)//' --lfw_shapes '
+      opts(43)%specified = .true.
+   case( 'F' )
+      ! lfw_relocate lives in module ridge_ana (public). Bare flag: move
+      ! (xspk,yspk) onto the lowest-foot wedge apex in ANISO_ANA_3. Absent =
+      ! off, and bit-for-bit with earlier code.
+      lfw_relocate = .TRUE.
+      command_line_arguments = TRIM(command_line_arguments)//' --lfw_relocate '
+      opts(42)%specified = .true.
    case( 'B' )
       ! ridge_pshift_tol lives in module ridge_ana (public). Convergence
       ! tolerance on pshift, in cells; 0 = off (original icnx==icen test).
@@ -461,6 +519,13 @@ program convterr
   write(*,*) "wedge_search (x nswx)           = ",wedge_search
   write(*,*) "crest_perp_angle (deg, 90=off)  = ",crest_perp_angle
   write(*,*) "ridge_pshift_tol (cells, 0=off) = ",ridge_pshift_tol
+  write(*,*) "coarse_seed_scale (km, 0=off)   = ",coarse_seed_scale
+  write(*,*) "coarse_seed_block (cells,0=off) = ",coarse_seed_block
+  write(*,*) "sigma_floor (km, 0=off)         = ",sigma_floor
+  write(*,*) "lfw_relocate (T=apex recentre)  = ",lfw_relocate
+  write(*,*) "lfw_shapes (T=LFW mxdis/hwdth)  = ",lfw_shapes
+  write(*,*) "lfw_crest (T=A3 aniso/clngth)   = ",lfw_crest
+  write(*,*) "ridge_iter_min (passes, 1=off)  = ",ridge_iter_min
   write(*,*) "gauss_smooth (box cells)        = ",gauss_scale_smooth_cells
   write(*,*) "gauss_scales (km)               = ",PACK( gauss_sigma_km, gauss_sigma_km > 0.0_r8 )
   write(*,*) "adaptive_window (c)             = ",PACK( adapt_c, adapt_c > 0.0_r8 )
@@ -637,6 +702,34 @@ program convterr
       write(*,*) "ynudge must be in [0,1], got ",ynudge_param
       stop
     end if
+    if (coarse_seed_scale < 0.0_r8 .or. sigma_floor < 0.0_r8 .or. coarse_seed_block < 0) then
+      write(*,*) "coarse_seed_scale, coarse_seed_block, sigma_floor must all be >= 0"
+      stop
+    end if
+    if (lfw_relocate .and. profile_extend <= 1.0_r8) then
+      write(*,*) "lfw_relocate needs profile_extend > 1 (ANISO_ANA_3 must run)"
+      STOP
+    end if
+    if (lfw_shapes .and. profile_extend <= 1.0_r8) then
+      write(*,*) "lfw_shapes needs profile_extend > 1 (ANISO_ANA_3 must run)"
+      STOP
+    end if
+    if (ridge_iter_min < 1) then
+      write(*,*) "ridge_iter_min must be >= 1 (1 = off), got ",ridge_iter_min
+      STOP
+    end if
+    if (ridge_iter_min > ridge_iter) then
+      write(*,*) "ridge_iter_min (",ridge_iter_min,") cannot exceed ridge_iter (",ridge_iter,")"
+      STOP
+    end if
+    if (ridge_iter_min > 1 .and. ridge_iter <= 1) then
+      write(*,*) "ridge_iter_min needs ridge_iter > 1 to have any effect"
+      STOP
+    end if
+    if (lfw_crest .and. profile_extend <= 1.0_r8) then
+      write(*,*) "lfw_crest needs profile_extend > 1 (ANISO_ANA_3 must run)"
+      STOP
+    end if
     if (ridge_pshift_tol < 0.0_r8) then
       write(*,*) "ridge_pshift_tol must be >= 0 cells (0 = off), got ",ridge_pshift_tol
       stop
@@ -792,6 +885,38 @@ program convterr
      ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
   end if
 
+  ! ++jtb Dec 19 2026: coarse-seed pass. Emitted only when active, so default
+  ! runs keep their existing names.
+  if (lfind_ridges.and.coarse_seed_scale>0.0_r8) then
+     write( str, "('_Cs',i0.2)" ) NINT( coarse_seed_scale )
+     ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
+  end if
+  if (lfind_ridges.and.coarse_seed_block>0) then
+     write( str, "('_Cb',i0.2)" ) coarse_seed_block
+     ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
+  end if
+  if (lfind_ridges.and.sigma_floor>0.0_r8) then
+     write( str, "('_Sm',i0.2)" ) NINT( sigma_floor )
+     ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
+  end if
+
+  ! ++jtb Dec 19 2026: LFW apex recentring. Emitted only when on, so default
+  ! runs keep their existing names.
+  if (lfind_ridges.and.lfw_relocate) then
+     ofile = TRIM(ofile)//'_Lr1'
+  end if
+  if (lfind_ridges.and.lfw_shapes) then
+     ofile = TRIM(ofile)//'_Ls1'
+  end if
+  if (lfind_ridges.and.lfw_crest) then
+     ofile = TRIM(ofile)//'_Lc1'
+  end if
+  ! ++jtb Dec 21 2026: emitted only when >1, so default runs keep their names
+  if (lfind_ridges.and.ridge_iter_min>1) then
+     write( str, "('_Im',i0.2)" ) ridge_iter_min
+     ofile = TRIM(ofile)//TRIM(ADJUSTL(str))
+  end if
+
   ! pshift convergence tolerance: '_Pt##' holding 10*ridge_pshift_tol,
   ! always emitted; 00 is off (the original icnx==icen test).
   if (lfind_ridges) then
@@ -916,6 +1041,13 @@ program convterr
   write(nml_log,*) "wedge_search (x nswx)           = ",wedge_search
   write(nml_log,*) "crest_perp_angle (deg, 90=off)  = ",crest_perp_angle
   write(nml_log,*) "ridge_pshift_tol (cells, 0=off) = ",ridge_pshift_tol
+  write(nml_log,*) "coarse_seed_scale (km, 0=off)   = ",coarse_seed_scale
+  write(nml_log,*) "coarse_seed_block (cells,0=off) = ",coarse_seed_block
+  write(nml_log,*) "sigma_floor (km, 0=off)         = ",sigma_floor
+  write(nml_log,*) "lfw_relocate (T=apex recentre)  = ",lfw_relocate
+  write(nml_log,*) "lfw_shapes (T=LFW mxdis/hwdth)  = ",lfw_shapes
+  write(nml_log,*) "lfw_crest (T=A3 aniso/clngth)   = ",lfw_crest
+  write(nml_log,*) "ridge_iter_min (passes, 1=off)  = ",ridge_iter_min
   write(nml_log,*) "gauss_smooth (box cells)        = ",gauss_scale_smooth_cells
   write(nml_log,*) "gauss_scales (km)               = ",PACK( gauss_sigma_km, gauss_sigma_km > 0.0_r8 )
   write(nml_log,*) "adaptive_window (c)             = ",PACK( adapt_c, adapt_c > 0.0_r8 )
@@ -2127,6 +2259,8 @@ subroutine wrtncdf_ridge_tiles(n,nrdg,terr,landfrac,sgh,sgh30,landm_coslat,lon,l
 
   use shr_kind_mod, only: r8 => shr_kind_r8
   use shared_vars,  only: rad2deg
+  use ridge_ana,    only: mxdlfw_tiles, hwdlfw_tiles, rislfw_tiles, fallfw_tiles  ! ++jtb Dec 20 2026
+  use ridge_ana,    only: mxdeff_tiles, riseff_tiles, faleff_tiles                ! ++jtb Dec 20 2026
   use ridge_ana,    only: mxdis_tiles, aniso_tiles, anglx_tiles, angll_tiles, &
                           hwdth_tiles, clngt_tiles, clnin_tiles,             &
                           anixy_tiles, wghts_tiles,                          &
@@ -2160,6 +2294,8 @@ subroutine wrtncdf_ridge_tiles(n,nrdg,terr,landfrac,sgh,sgh30,landm_coslat,lon,l
   integer :: mxdisid, ang22id, anglxid, anisoid, anixyid
   integer :: hwdthid, clngtid, clngrid, wghtsid, riseqid, fallqid
   integer :: hwdeffid, hwdefrid, hwdeffid_fall   ! ++jtb Nov 22 2026
+  integer :: mxdlfwid, hwdlfwid, rislfwid, fallfwid   ! ++jtb Dec 20 2026
+  integer :: mxdeffid, riseffid, faleffid             ! ++jtb Dec 20 2026
   integer :: latcid,  loncid, uniqidid
   integer :: status
 
@@ -2210,6 +2346,17 @@ subroutine wrtncdf_ridge_tiles(n,nrdg,terr,landfrac,sgh,sgh30,landm_coslat,lon,l
   ! Ridge variables, dimensioned (ncol,nrdg)
   !
   call defvar('MXDIS',2,mxdisid)
+  ! ++jtb Dec 20 2026: explicit raw ('_LFW') and visible ('_EFF') sets. The
+  ! legacy MXDIS/HWDTH/RISEQ/FALLQ above are KEPT unchanged -- gw_drag.F90 and
+  ! ncread_mod.F90 read those names by hand -- so these are deliberately
+  ! redundant with them, and say in their own names which quantity they are.
+  call defvar('MXDIS_LFW',2,mxdlfwid)
+  call defvar('HWDTH_LFW',2,hwdlfwid)
+  call defvar('RISEQ_LFW',2,rislfwid)
+  call defvar('FALLQ_LFW',2,fallfwid)
+  call defvar('MXDIS_EFF',2,mxdeffid)
+  call defvar('RISEQ_EFF',2,riseffid)
+  call defvar('FALLQ_EFF',2,faleffid)
   call defvar('ANGLL',2,ang22id)
   call defvar('ANGLX',2,anglxid)
   call defvar('ANISO',2,anisoid)
@@ -2242,6 +2389,13 @@ subroutine wrtncdf_ridge_tiles(n,nrdg,terr,landfrac,sgh,sgh30,landm_coslat,lon,l
   call put_atts(gbxarid       ,'angular area of target grid cell from scheme','m+2 m-2')
 
   call put_atts(mxdisid,'Obstacle height diagnosed by ridge-finding alg.','m')
+  call put_atts(mxdlfwid,'Obstacle height, raw lowest-foot wedge (not reduced by burial)','m')
+  call put_atts(hwdlfwid,'Ridge width, raw lowest-foot wedge (foot to foot)','km')
+  call put_atts(rislfwid,'Rise from left foot to crest, raw lowest-foot wedge','m')
+  call put_atts(fallfwid,'Fall from crest to right foot, raw lowest-foot wedge (negative)','m')
+  call put_atts(mxdeffid,'Obstacle height, visible part only (layered painting); same as MXDIS','m')
+  call put_atts(riseffid,'Rise to crest over visible wedge (layered painting)','m')
+  call put_atts(faleffid,'Fall from crest over visible wedge (layered painting, negative)','m')
   call put_atts(ang22id,'Ridge orientation clockwise from true north','degrees')
   call put_atts(anglxid,'Ridge orientation clockwise from b-axis in cubed sphere panel','degrees')
   call put_atts(anisoid,'Variance fraction explained by ridge','1')
@@ -2301,6 +2455,13 @@ subroutine wrtncdf_ridge_tiles(n,nrdg,terr,landfrac,sgh,sgh30,landm_coslat,lon,l
   ! additionally converted from cube-cell counts to km.
   !
   call put2d(mxdisid,'MXDIS',clean(mxdis_tiles))
+  call put2d(mxdlfwid,'MXDIS_LFW',clean(mxdlfw_tiles))
+  call put2d(hwdlfwid,'HWDTH_LFW',clean(hwdlfw_tiles)*grid_length_scale)   ! cells -> km, as HWDTH
+  call put2d(rislfwid,'RISEQ_LFW',clean(rislfw_tiles))
+  call put2d(fallfwid,'FALLQ_LFW',clean_signed(fallfw_tiles))
+  call put2d(mxdeffid,'MXDIS_EFF',clean(mxdeff_tiles))
+  call put2d(riseffid,'RISEQ_EFF',clean(riseff_tiles))
+  call put2d(faleffid,'FALLQ_EFF',clean_signed(faleff_tiles))
   call put2d(ang22id,'ANGLL',clean(angll_tiles))
   call put2d(anglxid,'ANGLX',clean(anglx_tiles))
   call put2d(anisoid,'ANISO',clean(aniso_tiles))
@@ -2316,7 +2477,11 @@ subroutine wrtncdf_ridge_tiles(n,nrdg,terr,landfrac,sgh,sgh30,landm_coslat,lon,l
   call put2d(clngrid,'CLNGT_RDG',clean(clngt_tiles)*grid_length_scale)
   call put2d(wghtsid,'WGHTS',clean(wghts_tiles))
   call put2d(riseqid,'RISEQ',clean(riseq_tiles))
-  call put2d(fallqid,'FALLQ',clean(fallq_tiles))
+  ! ++jtb Dec 20 2026: clean_signed, not clean. EMPTY_TILE (-900) sits inside
+  ! fallq's real range (to -3775 m), so clean() was zeroing the fall side of
+  ! 9.03% of ridgelets -- the tallest ones. Never reached gw_drag, which does
+  ! not read FALLQ, but it corrupted the diagnostic.
+  call put2d(fallqid,'FALLQ',clean_signed(fallq_tiles))
   call put2d(latcid, 'latc', clean(latc_tiles))
   call put2d(loncid, 'lonc', clean(lonc_tiles))
   call put2d_int(uniqidid,'UNIQID',uniqid_tiles)
@@ -2418,6 +2583,21 @@ contains
     b = a
     where (b < EMPTY_TILE) b = 0.0_r8
   end function clean
+
+  ! ++jtb Dec 20 2026: clean() for quantities that are legitimately NEGATIVE.
+  ! EMPTY_TILE is -900, which is fine for heights and widths but sits inside
+  ! the real range of the fall-side quantities: fallq reaches -3775 m, and
+  ! 9.03% of ridgelets (28,801 in v314_e01) are steeper than -900 m on the
+  ! fall side -- the TALLEST ones, mean mxdis 1460 m against 428 m overall.
+  ! clean() silently zeroes those. Only -9000 and -9999 are real sentinels, so
+  ! this variant cuts at -8000 and leaves genuine values alone.
+  function clean_signed(a) result(b)
+    real(r8), intent(in) :: a(n,nrdg)
+    real(r8)             :: b(n,nrdg)
+    real(r8), parameter  :: EMPTY_SIGNED = -8000.0_r8
+    b = a
+    where (b < EMPTY_SIGNED) b = 0.0_r8
+  end function clean_signed
 
 end subroutine wrtncdf_ridge_tiles
 

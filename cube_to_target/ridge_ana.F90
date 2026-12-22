@@ -9,6 +9,7 @@ use shr_kind_mod, only: rpx => shr_kind_r8
 use shr_kind_mod, only: r8 => shr_kind_r8
 use ridge_utils
 use smooth_topo_cube_sph, only : gauss_scale_km   ! ++jtb Nov 2026: adaptive ridge window
+use smooth_topo_cube_sph, only : gauss_blur_cube  ! ++jtb Dec 19 2026: coarse seed field
 
 IMPLICIT NONE
 private
@@ -31,6 +32,9 @@ public isovar_target,isowgt_target
 ! Tile-based ridge quantities, produced by remapridge2tiles and consumed by
 ! wrtncdf_ridge_tiles. Dimensioned (ntarget,maxtiles); ntiles_out = maxtiles.
 public mxdis_tiles,aniso_tiles,anglx_tiles,angll_tiles
+public mxdlfw_tiles, hwdlfw_tiles, rislfw_tiles, fallfw_tiles   ! ++jtb Dec 20 2026
+public mxdeff_tiles, riseff_tiles, faleff_tiles                 ! ++jtb Dec 20 2026
+public mxdis_lfw, hwdth_lfw, riseq_lfw, fallq_lfw   ! ++jtb Dec 20 2026
 public hwdth_tiles,clngt_tiles
 public hwdeff_tiles,hwdefr_tiles,hwdeff_tiles_fall
 public anixy_tiles,wghts_tiles,riseq_tiles,fallq_tiles
@@ -44,11 +48,18 @@ public profile_extend
 public wedge_search          ! ++jtb Nov 22 2026
 public crest_perp_angle      ! ++jtb Nov 26 2026
 public ridge_pshift_tol      ! ++jtb Nov 30 2026
+public coarse_seed_scale, coarse_seed_block, sigma_floor   ! ++jtb Dec 19 2026
 public danakil_span, danakil_cells
 public paint_wedge3        ! ++jtb Nov 21 2026
+public lfw_relocate        ! ++jtb Dec 19 2026
+public lfw_shapes          ! ++jtb Dec 19 2026
 public refine_nodos        ! ++jtb Nov 22 2026
+public refined_nodes_in_list   ! ++jtb Dec 21 2026
+public crest_from_wedge3, lfw_crest   ! ++jtb Dec 21 2026
+public ridge_iter_min                 ! ++jtb Dec 21 2026
 public layer_wedges        ! ++jtb Nov 21 2026
 public mxdis_eff, ncrest_vis
+public ncrest_won        ! ++jtb Dec 21 2026
 public mxdeffC               ! ++jtb Nov 23 2026
 public riseq_eff, fallq_eff   ! ++jtb Nov 22 2026
 public hwdth_eff, hwdth_eff_rise, hwdth_eff_fall
@@ -63,6 +74,14 @@ public peak_type
   REAL(RPX), allocatable  :: PKHTS(:),VLDPS(:),RWPKS(:),RWVLS(:),ANGLL(:)
   REAL(RPX), allocatable  :: BSVAR(:),HWDTH(:),NPKS(:),NVLS(:),MXVRY(:),CLNGT2(:)
   REAL(RPX), allocatable  :: RISEQ(:),FALLQ(:),ANIXY(:),MXDSP(:),CLNGTH(:),MXDS2(:)
+  ! ++jtb Dec 20 2026: MXDIS_LFW. The raw lowest-foot wedge span,
+  !     MAXVAL(hwedge3_list) - MINVAL(hwedge3_list),
+  ! filled by ANISO_ANA_3 for every ridgelet that has a two-footed LFW,
+  ! INDEPENDENTLY of lfw_shapes. With --lfw_shapes this equals mxdis; without
+  ! it, mxdis is still ANISO_ANA_2's wedge and this is the LFW alternative, so
+  ! the two can be compared in any run. -9999 where no LFW exists (no interior
+  ! peak, a missing foot, or ANISO_ANA_3 not run at all).
+  REAL(RPX), allocatable  :: MXDIS_LFW(:), HWDTH_LFW(:), RISEQ_LFW(:), FALLQ_LFW(:)
 
   REAL(RPX), allocatable  :: rdg_profiles(:,:) , crst_profiles(:,:), crst_silhous(:,:)
   INTEGER, allocatable ::  MyPanel(:), NSWx_diag(:)
@@ -102,6 +121,7 @@ public peak_type
   !   xseed, yseed   : original seed cell (peaks%i, peaks%j); xs, ys hold the
   !                    centre of the LAST pass
   INTEGER, allocatable  :: niter_rdg(:), istop_rdg(:)
+  INTEGER, allocatable  :: ncrest_won(:)   ! ++jtb Dec 21 2026: crest cells won in competition #1
   REAL(RPX), allocatable  :: xseed(:), yseed(:)
   REAL(RPX), allocatable  :: RefFac(:)
   REAL(RPX), allocatable  :: hnodes_list(:,:)
@@ -141,6 +161,10 @@ public peak_type
     INTEGER (KIND=int_kind),allocatable :: UQRID(:) 
 
   real(r8), allocatable, dimension(:,:) :: anglx_tiles,aniso_tiles,mxdis_tiles,hwdth_tiles
+  ! ++jtb Dec 20 2026: raw lowest-foot wedge height, per tile (MXDIS_LFW)
+  real(r8), allocatable, dimension(:,:) :: mxdlfw_tiles, hwdlfw_tiles, rislfw_tiles, fallfw_tiles
+  ! ++jtb Dec 20 2026: visible ('_eff') counterparts, written explicitly
+  real(r8), allocatable, dimension(:,:) :: mxdeff_tiles, riseff_tiles, faleff_tiles
   ! ++jtb Nov 22 2026: visible width, alongside HWDTH rather than replacing it
   real(r8), allocatable, dimension(:,:) :: hwdeff_tiles,hwdefr_tiles,hwdeff_tiles_fall
   real(r8), allocatable, dimension(:,:) :: clngt_tiles,angll_tiles
@@ -227,6 +251,147 @@ public peak_type
   ! on the old basis. Module setting, not a CLI option.
   logical                               :: refine_nodos = .TRUE.
   !
+  ! ++jtb Dec 21 2026: REFINED NODES IN THE RIDGE LIST (refined_nodes_in_list).
+  ! Until now xnodes_list/hnodes_list carried ridgescales' UNREFINED nodes over
+  ! the narrow +/-nswx/2 ANISO_ANA_2 window (mean 4.4 nodes), while hnodes_o
+  ! and the lowest-foot wedge had both moved to ANISO_ANA_3's extended, refined
+  ! basis. The list therefore described a different object from the painting.
+  ! With this .TRUE. the list carries ANISO_ANA_3's refined nodes instead
+  ! (mean 20.1, 99th pct 57, max 97 measured in v314_e03).
+  !
+  ! COORDINATE CHANGE: positions are stored as CELL OFFSETS FROM THE CENTRE,
+  ! the same convention as xwedge3_list, NOT ridgescales' 1..nswx+1 basis.
+  ! The arrays are also resized from PSW+1 to 2*PSW+1 slots, so the Python
+  ! reader must move xnodes_list/hnodes_list from shape code 'p' to 'x'.
+  logical                               :: refined_nodes_in_list = .TRUE.
+  !
+  ! ++jtb Dec 21 2026: CREST QUANTITIES FROM ANISO_ANA_3 (crest_from_wedge3).
+  ! crst_profiles was written ONLY by ANISO_ANA (rty, the X-average of the
+  ! rotated block over the pre-shift window) and crst_silhous was then
+  ! overwritten inside ridgescales as maxval over ridgescales' OWN wedge span.
+  ! Both therefore described the narrow ANISO_ANA_2 window while everything
+  ! cross-ridge had moved to ANISO_ANA_3's extended refined basis.
+  !
+  ! With this .TRUE. both are rebuilt in ANISO_ANA_3 from rot3, taking the
+  ! x-range between the LOWEST-FOOT WEDGE's feet:
+  !     crst_profiles(j) = mean   over rot3( iL:iR, j )
+  !     crst_silhous (j) = maxval over rot3( iL:iR, j )
+  ! The ALONG-CREST window is unchanged -- j runs over j0:j1, the same nswy+1
+  ! rows rdg_profiles_x averages over -- because ANISO_ANA_3 extends the
+  ! analysis in the CROSS-RIDGE direction only. So the arrays keep their
+  ! 1..nswy+1 length and basis, and no reader change is needed.
+  !
+  ! Purely diagnostic, and not merely because ynudge = 0: ANISO_ANA_3 runs
+  ! AFTER the ridge_iter loop has exited, so it writes these arrays later than
+  ! every consumer of them. crst_silhous is read only inside ANISO_ANA
+  ! (ridgeshift) and ridgescales, both of which have already run for this
+  ! ridgelet; after that the arrays are only written to the Ridge_list. So the
+  ! rebuild changes what is REPORTED and nothing that is COMPUTED, whatever
+  ! ynudge is set to. (ycvar in ridgescales is dead code in any case.)
+  logical                               :: crest_from_wedge3 = .TRUE.
+  !
+  ! ++jtb Dec 21 2026: ANISO AND CLNGTH FROM ANISO_ANA_3 (--lfw_crest, '_Lc1').
+  ! ridgescales computes
+  !     aniso0  = var/rotvar,  var = variance of the cross-ridge profile,
+  !                            rotvar = variance of the rotated nsw x nsw block
+  !     clngt0  = min( nsw+1, aniso0*(nsw+1) )
+  ! i.e. CLNGT is an anisotropy RATIO scaled by the window, not a measured
+  ! crest length, and it is capped at the analysis window by construction.
+  ! With lfw_crest both are recomputed over the lowest-foot wedge's span and
+  ! the same nswy+1 along-crest rows, so they describe the same patch of
+  ! terrain as mxdis/hwdth do.
+  !
+  ! NOT bit-for-bit: clngth sets the crest-competition claim box LENGTH
+  ! (ncl = INT(clngth/2)) and the crest painting extent, and mxdis*aniso is
+  ! the dedup ranking. Default .FALSE.
+  logical                               :: lfw_crest = .FALSE.
+  !
+  ! ++jtb Dec 21 2026: MINIMUM PASSES (--ridge_iter_min, tag '_Im##').
+  ! A single pass of the ridge_iter loop already contains a shift AND a
+  ! re-centre: ANISO_ANA's ridgeshift moves the centre to the profile max
+  ! (median ~3.6 cells), the window is then re-sized from gauss_scale at the
+  ! NEW centre, and ANISO_ANA_2 builds its profile there. The convergence test
+  ! therefore sees the residual AFTER one correction, which is why 89.9% of
+  ! ridgelets exit after one pass with a median |pshift| of 0.5 cells
+  ! (measured, v315_e03, ridge_pshift_tol = 2.0).
+  !
+  ! That leaves open whether the one-pass answer is a FIXED POINT or merely
+  ! where the loop stopped: pass 2 re-reads gauss_scale at the new centre and
+  ! so uses a DIFFERENT nswx, hence a different profile, even for a ridgelet
+  ! sitting at pshift = 0. Setting ridge_iter_min = 2 forces every ridgelet
+  ! through a second pass; if the results barely move, one pass is genuinely
+  ! converged, and if they move a lot the window re-sizing is injecting noise.
+  !
+  ! The convergence exits (istop 1, 4, 5, 6) are deferred until this many
+  ! passes are done. The panel-edge exit (istop 3) and the ridge_iter cap
+  ! (istop 2) are NOT deferred -- the first is a bounds guard on the next
+  ! window read, the second is the loop limit itself.
+  !
+  ! 1 (default) = off, bit-for-bit with earlier code. Must not exceed
+  ! ridge_iter, and needs ridge_iter > 1 to have any effect.
+  integer                               :: ridge_iter_min = 1
+  !
+  ! ++jtb Dec 19 2026: RELOCATE (xspk,yspk) ONTO THE LOWEST-FOOT WEDGE APEX
+  ! (--lfw_relocate, tag '_Lr#').
+  !
+  ! ANISO_ANA/ANISO_ANA_2 own the geolocation: ridgeshift moves the centre
+  ! NORMAL to the ridge by the offset of the cross-ridge profile maximum, and
+  ! the ridge_iter loop repeats that until pshift converges. ANISO_ANA_3 then
+  ! rebuilds the profile on an extended, refined-node basis and finds the
+  ! lowest-foot wedge, whose apex xwedge3_list(2,ipk) is a cell offset from
+  ! that same centre, in the same rotated frame. When that offset is non-zero
+  ! the apex is a better centre than the one ANISO_ANA_2 left, so with
+  ! lfw_relocate the offset is applied to (xspk,yspk) using ridgeshift's own
+  ! convention (+cos on x, -sin on y).
+  !
+  ! It is applied as an INCREMENT, so a zero offset leaves (xspk,yspk) bit for
+  ! bit unchanged; recomputing from NINT(xspk) instead would snap the centre
+  ! onto its own rounding even when the apex has not moved.
+  !
+  ! Two guards, both measured on v310_e05 (319,107 ridgelets):
+  !   - the apex is a local max of the raw profile for 98.3%; the rest are the
+  !     'highest node' fallback in find_feet when there is no interior local
+  !     maximum, and are not moved.
+  !   - 3.6% of non-zero offsets point DOWNHILL (the apex is a refined NODE, so
+  !     a centre sitting on a smooth steep stretch between kinks can be higher
+  !     than the nearest node maximum). Those are not moved either.
+  ! Of the remainder 31.3% move one cell and 3.4% two or more; where it moves
+  ! the centre gains a mean of 27.7 m (90th pct 76 m).
+  !
+  ! NOT bit-for-bit backwards compatible when on: paintridge2cube paints at
+  ! NINT(xspk), so moving centres changes which cells each ridgelet claims in
+  ! the crest competition. Default .FALSE.
+  logical                               :: lfw_relocate = .FALSE.
+  !
+  ! ++jtb Dec 19 2026: TAKE mxdis/hwdth/riseq/fallq FROM THE LOWEST-FOOT WEDGE
+  ! (--lfw_shapes, tag '_Ls1').
+  !
+  ! ridgescales sets these four from ANISO_ANA_2's wedge (ridge_utils.F90):
+  !     mxdis0 = maxval(hwedge) - minval(hwedge)
+  !     riseq0 = hwedge(2)-hwedge(1) ;  fallq0 = hwedge(3)-hwedge(2)
+  !     hwdth0 = xwedge(3)-xwedge(1)
+  ! so until now the ridgelet's SHAPE described ANISO_ANA_2's wedge while the
+  ! painting (hwedge_o/hwedge_x) and the _eff family described the lowest-foot
+  ! wedge. With lfw_shapes the same four are recomputed from xwedge3_list /
+  ! hwedge3_list by the identical formulae, putting list, painting and tiles
+  ! on one wedge. Units are unchanged: hwedge3 in m, xwedge3 in cells, exactly
+  ! as hwedge/xwedge are.
+  !
+  ! A ridgelet with no lowest-foot wedge keeps its ANISO_ANA_2 values rather
+  ! than collapsing to zero, which would otherwise push it below the
+  ! mxdis >= 1 painting cut. Counted in nlfw_shape_held.
+  !
+  ! NOT bit-for-bit, and a much wider change than lfw_relocate. riseq/fallq are
+  ! only carried to the outputs, but mxdis and hwdth are READ downstream:
+  !   quali_sv = mxdis*aniso            dedup ranking
+  !   pkhts < 0.1*mxdis                 validity filter (pkhts stays ANISO_ANA_2)
+  !   mxdis >= 1.0                      painting eligibility
+  !   nhw = INT(hwdth/4)                crest-competition claim box HALF-WIDTH
+  !   subblk = subblk0*mxdis            claim box VALUE, and the comparison
+  ! so the crest competition is re-run on different boxes with different
+  ! values. Default .FALSE.
+  logical                               :: lfw_shapes = .FALSE.
+  !
   ! ++jtb Nov 22 2026: FOOT-SEARCH WINDOW (--wedge_search, tag '_Ws##').
   ! The lowest-foot search in ANISO_ANA_3 runs over the refined nodes of the
   ! EXTENDED profile, so on a shallow run-out a foot can walk far past the
@@ -258,6 +423,10 @@ public peak_type
   integer                               :: nnodos_refined = 0
   integer                               :: nwedge3_painted = 0, nwedge3_none = 0
   integer                               :: nwedge3_clipped = 0   ! ++jtb Nov 22 2026
+  integer                               :: nlfw_moved = 0, nlfw_held = 0  ! ++jtb Dec 19 2026
+  integer                               :: nlfw_shaped = 0, nlfw_shape_held = 0  ! ++jtb Dec 19 2026
+  integer                               :: nnodes_truncated = 0   ! ++jtb Dec 21 2026
+  integer                               :: ncrest_w3 = 0, nlfw_crest = 0   ! ++jtb Dec 21 2026
   !
   ! ++jtb Nov 21 2026: LAYERED wedge painting (see subroutine layer_profi).
   ! When .TRUE., remapridge2cube paints WEDGO and the uniqwg ownership map by
@@ -411,6 +580,39 @@ public peak_type
     ! interior peak, can never converge), 6 stalled (centre not moving but
     ! |pshift| still over tolerance).
     REAL(r8) :: ridge_pshift_tol = 0.0_r8
+    !
+    ! ++jtb Dec 19 2026: COARSE-SCALE RIDGE PASS (three knobs, all off by
+    ! default; with all three at 0 the code path is bit-for-bit as before).
+    !
+    ! Motivation (southern Andes): seeds are local maxima of terr_dev, so each
+    ! one sits on a summit, and gauss_scale read AT a summit reflects the
+    ! summit's own scale, not the range's. Measured in the Andes box, median
+    ! gauss_scale is 11.70 km at seeds against 15.43 km over the surrounding
+    ! terrain -- a 24% low bias. The result is ridgelets aligned with
+    ! transverse spurs rather than with the N-S range at large scale.
+    !
+    !   coarse_seed_scale  (km)    > 0 : the SEED search runs on terr_dev
+    !                              blurred to this sigma, so seeds land on the
+    !                              range crest rather than on individual
+    !                              summits. The ridge analysis that follows
+    !                              still uses the RAW terr_dev, so wedge
+    !                              heights are never reduced by the blur.
+    !                              Start well below the band-pass scales that
+    !                              have been tried before: 20-30 km.
+    !   coarse_seed_block  (cells) > 0 : overrides bloc in find_local_maxes,
+    !                              which is MAX(4,NINT(nsw/8)) = 5 cells (17 km)
+    !                              at nsw=42. Seed spacing should scale with
+    !                              the blur, or a dozen seeds land on each
+    !                              broad ridge and competition #1 has to throw
+    !                              them away again. bloc ~ 15 suits 50 km.
+    !   sigma_floor        (km)    > 0 : floors the gauss_scale used to size
+    !                              the adaptive window, so nswx comes from
+    !                              MAX(sigma, sigma_floor). Lets a seed on a
+    !                              small-scale summit still be analysed with a
+    !                              window wide enough to see the range.
+    REAL(r8) :: coarse_seed_scale = 0.0_r8
+    INTEGER  :: coarse_seed_block = 0
+    REAL(r8) :: sigma_floor       = 0.0_r8
     REAL(r8) :: paint_reach_crest = 1.0_r8 ! 0.5_r8   ! paintridge2cube
     REAL(r8) :: paint_reach_wedge = 1.0_r8 ! 0.5_r8   ! fleshout_block/profi, color_on_profi
 
@@ -464,6 +666,10 @@ subroutine find_local_maxes ( terr_dev, ncube, nhalo, nsw, iopt_ridge_seed )
 
     REAL(KIND=dbl_kind), &
             DIMENSION(ncube,ncube,6)  :: terr_max , terr_sm
+    ! ++jtb Dec 19 2026: the field the seed search scans. Identical to
+    ! terr_dev unless coarse_seed_scale > 0, in which case it is a blurred
+    ! copy -- used ONLY to place seeds.
+    REAL(KIND=dbl_kind), allocatable, DIMENSION(:,:,:) :: seed_fld
 
     REAL(KIND=dbl_kind),                                            &
          DIMENSION(1-nhalo:ncube+nhalo, 1-nhalo:ncube+nhalo, 6) :: terr_max_halo
@@ -487,8 +693,26 @@ subroutine find_local_maxes ( terr_dev, ncube, nhalo, nsw, iopt_ridge_seed )
 !---------------------------------------------------------------------------------------
 
 
+
+     ! ++jtb Dec 19 2026: the seed search scans seed_fld. With
+     ! coarse_seed_scale = 0 that IS terr_dev and nothing changes; otherwise
+     ! it is a blurred copy used ONLY to place seeds -- find_ridges still
+     ! analyses the raw terr_dev (see the matching halo fill there).
+     ! seed_fld is allocated ONLY when the coarse pass is on, so the default
+     ! path costs no extra memory and fills the halo straight from terr_dev.
+     if ( coarse_seed_scale > 0.0_r8 ) then
+        write(*,*) " COARSE SEEDING: blurring terr_dev to sigma =", &
+                     coarse_seed_scale," km for the seed search only"
+        allocate( seed_fld(ncube,ncube,6) )
+        call gauss_blur_cube( terr_dev, ncube, coarse_seed_scale, seed_fld )
+     end if
+
     DO np = 1, 6
-     CALL CubedSphereFillHalo_Linear_extended(terr_dev, terr_dev_halo(:,:,np), np, ncube+1,nhalo)  
+     if ( coarse_seed_scale > 0.0_r8 ) then
+        CALL CubedSphereFillHalo_Linear_extended(seed_fld, terr_dev_halo(:,:,np), np, ncube+1,nhalo)
+     else
+        CALL CubedSphereFillHalo_Linear_extended(terr_dev, terr_dev_halo(:,:,np), np, ncube+1,nhalo)
+     end if
     END DO
 
 
@@ -534,6 +758,8 @@ subroutine find_local_maxes ( terr_dev, ncube, nhalo, nsw, iopt_ridge_seed )
     if( iopt_ridge_seed == 2 ) then
     thsh = 10.
     bloc = MAX( 4 ,  NINT(nsw/8.) ) ! Think about floor of 4
+    ! ++jtb Dec 19 2026: seed spacing should scale with the seed blur
+    if ( coarse_seed_block > 0 ) bloc = coarse_seed_block
     !bloc = MAX( 2 ,  NINT(nsw/16.) ) ! Think about floor of 4
     allocate( aa(bloc+1,bloc+1) )
     write(*,*) " in find_local_max iopt_ridge_seed=2 "
@@ -616,6 +842,8 @@ subroutine find_local_maxes ( terr_dev, ncube, nhalo, nsw, iopt_ridge_seed )
     end do
 
      
+    if ( allocated(seed_fld) ) deallocate( seed_fld )
+
     np0 = 1 ; np1 = 6  ! set to 4,4 for single-panel debugging
     npeaks = count(  (terr_max(:,:,np0:np1) > thsh) )
 
@@ -655,6 +883,8 @@ subroutine find_ridges ( terr_dev, terr_raw, ncube, nhalo, nsw,     &
 !                        ++ following used only for file name construction -11/8/21
                          ncube_sph_smooth_coarse, ncube_sph_smooth_fine, &
                          ldevelopment_diags, lregional_refinement, rr_factor)
+! ++jtb Dec 21 2026: for ANGLL on the ridge list (same routine the tiles use)
+  use ridge_angles_mod, only: ridge_anglx_to_latlon
 !---------------------------------------------------------------------
 !  Key INPUTS.
 !      NSW: = HALF-size of square window used for ridge analysis. Subsquares of
@@ -698,6 +928,7 @@ subroutine find_ridges ( terr_dev, terr_raw, ncube, nhalo, nsw,     &
     INTEGER (KIND=int_kind) :: num_iter_ridge,iter_ridge,ns0,ns1
     ! ++jtb Nov 2026: window centre of the current / next pass (ridge_iter>1)
     INTEGER (KIND=int_kind) :: icen,jcen,icnx,jcnx,iprv,jprv
+    LOGICAL                 :: lmay_stop   ! ++jtb Dec 21 2026
     ! ++jtb Nov 2026: adaptive window
     logical  :: ladapt
     integer  :: nadapt, nexcl
@@ -850,6 +1081,8 @@ write(*,*) " SHAPE ", shape( peaks%i )
         else
           ! ++jtb Nov 2026: adaptive window from the Gaussian ridge scale at the seed
           sgw = gauss_scale_km(i,j,np)
+          ! ++jtb Dec 19 2026: floor the scale that sizes the window
+          if ( sigma_floor > 0.0_r8 .and. sgw > 0.0_r8 ) sgw = MAX( sgw, sigma_floor )
           if ( sgw <= 0.0_r8 ) then
             nexcl = nexcl + 1                 ! never ridge-like: excluded
             NSWx_diag( ipk ) = 0
@@ -896,6 +1129,8 @@ write(*,*) " SHAPE ", shape( peaks%i )
         ! Clear this peak's profile arrays so a smaller window leaves no tails.
         if ( ladapt .and. iter_ridge > 1 ) then
           sgw = gauss_scale_km(icen,jcen,np)
+          ! ++jtb Dec 19 2026: floor the scale that sizes the window
+          if ( sigma_floor > 0.0_r8 .and. sgw > 0.0_r8 ) sgw = MAX( sgw, sigma_floor )
           if ( sgw > 0.0_r8 ) then
             cadapt = adapt_c( MIN( iter_ridge, nadapt ) )
             nswx   = MAX( 4, MIN( nsw, NINT( cadapt*sgw/grid_length_scale ) ) )
@@ -940,6 +1175,8 @@ write(*,*) " SHAPE ", shape( peaks%i )
         if ( ladapt .and. (ispk >= 1) .and. (ispk <= ncube) &
                     .and. (jspk >= 1) .and. (jspk <= ncube) ) then
           sgw = gauss_scale_km(ispk,jspk,np)
+          ! ++jtb Dec 19 2026: floor the scale that sizes the window
+          if ( sigma_floor > 0.0_r8 .and. sgw > 0.0_r8 ) sgw = MAX( sgw, sigma_floor )
           if ( sgw > 0.0_r8 ) then
             cadapt = adapt_c( MIN( iter_ridge, nadapt ) )
             nswx   = MAX( 4, MIN( nsw, NINT( cadapt*sgw/grid_length_scale ) ) )
@@ -962,31 +1199,37 @@ write(*,*) " SHAPE ", shape( peaks%i )
            icnx = NINT(1.*xspk(ipk) )
            jcnx = NINT(1.*yspk(ipk) )
 
+           ! ++jtb Dec 21 2026: --ridge_iter_min. Hold off the CONVERGENCE
+           ! exits until this many passes have been done, so every ridgelet is
+           ! looked at at least that often. istop 3 (next centre leaves the
+           ! panel) and istop 2 (cap) are deliberately left outside this guard.
+           lmay_stop = ( iter_ridge >= ridge_iter_min )
+
            ! ++jtb Nov 30 2026: converge on pshift rather than on "did I move".
            ! pshft is computed exactly as ridgeshift would, from the profile
            ! ridgescales has just rebuilt at (ispk,jspk).
            if ( ridge_pshift_tol > 0.0_r8 .and. nswx >= 1 ) then
               ipkh3 = MAXLOC( rdg_profiles(1:nswx+1,ipk) )
               pshft = REAL( ipkh3(1)-1, r8 ) - 0.5_r8*REAL( nswx, r8 )
-              if ( ABS(pshft) >= 0.5_r8*REAL(nswx,r8) - 0.01_r8 ) then
+              if ( lmay_stop .and. ABS(pshft) >= 0.5_r8*REAL(nswx,r8) - 0.01_r8 ) then
                  istop_rdg(ipk) = 5       ! max on the profile edge: sloping
                  exit                     ! terrain, no interior peak to find
               end if
-              if ( ABS(pshft) <= ridge_pshift_tol ) then
+              if ( lmay_stop .and. ABS(pshft) <= ridge_pshift_tol ) then
                  istop_rdg(ipk) = 1       ! converged: crest line is on the peak
                  exit
               end if
-              if ( (icnx == icen) .and. (jcnx == jcen) ) then
+              if ( lmay_stop .and. (icnx == icen) .and. (jcnx == jcen) ) then
                  istop_rdg(ipk) = 6       ! stalled: not moving, but still off
                  exit
               end if
            else
-              if ( (icnx == icen) .and. (jcnx == jcen) ) then
+              if ( lmay_stop .and. (icnx == icen) .and. (jcnx == jcen) ) then
                  istop_rdg(ipk) = 1       ! converged (original test)
                  exit
               end if
            end if
-           if ( (icnx == iprv) .and. (jcnx == jprv) ) then
+           if ( lmay_stop .and. (icnx == iprv) .and. (jcnx == jprv) ) then
               istop_rdg(ipk) = 4          ! 2-cycle: hopping between two centres
               exit
            end if
@@ -1086,6 +1329,18 @@ write(*,*) " SHAPE ", shape( peaks%i )
  
    end do
 
+    ! ++jtb Dec 21 2026: ANGLL for the ridge list. LONC/LATC (crest centre,
+    ! radians) were filled per ridgelet above via CubedSphereRLLFromABP, and
+    ! anglx is in degrees, so the same routine the TILES use can be applied
+    ! here with maxtiles = 1. Until now angll was left at its -999 initial
+    ! value in the list, which meant list-stage crestlines could not be drawn
+    ! with the geographic angle the tiles carry.
+    ! Sentinels are safe: the routine skips lonc <= -900 and leaves the fill,
+    ! and in v315_e03 there was no ridgelet with a bad anglx but a good lonc.
+    call ridge_anglx_to_latlon( npeaks, 1, LONC, LATC, anglx, angll, &
+                                latlon_in_degrees=.FALSE. )
+    write(*,*) " ANGLL computed for ", COUNT( angll > -900._r8 ), " ridgelets"
+
     write(*,*)
 
     write(*,*) " Done with anisotropy analysis "
@@ -1094,8 +1349,20 @@ write(*,*) " SHAPE ", shape( peaks%i )
                   nwedge3_none, " not painted (no lowest-foot wedge)"
        if ( refine_nodos ) write(*,*) " NODOS rebuilt from refined nodes for ", &
             nnodos_refined, " ridgelets"
+       if ( crest_from_wedge3 ) write(*,*) " Crest profiles rebuilt over the", &
+            " wedge3 span for ", ncrest_w3, " ridgelets"
+       if ( lfw_crest ) write(*,*) " LFW crest: aniso/clngth recomputed in", &
+            " ANISO_ANA_3 for ", nlfw_crest, " ridgelets"
+       if ( refined_nodes_in_list ) write(*,*) " Ridge-list nodes = ANISO_ANA_3", &
+            " refined nodes (centre offsets, 2*PSW+1 slots);", nnodes_truncated, &
+            " ridgelets had their node list truncated"
        if ( wedge_search > 0.0_r8 ) write(*,*) " Foot search clipped to +/-", &
             wedge_search," * nswx for ", nwedge3_clipped, " ridgelets"
+       if ( lfw_relocate ) write(*,*) " LFW relocate: (xspk,yspk) moved onto the", &
+            " wedge apex for ", nlfw_moved, " ridgelets; ", nlfw_held, " held back"
+       if ( lfw_shapes ) write(*,*) " LFW shapes: mxdis/hwdth/riseq/fallq taken", &
+            " from the lowest-foot wedge for ", nlfw_shaped, " ridgelets; ", &
+            nlfw_shape_held, " kept ANISO_ANA_2 values"
        if ( danakil_span > 0.0_r8 ) write(*,*) " Danakil filter (flat within ", &
             danakil_cells," cells, span <",danakil_span," m) fired for ", &
             ndanakil, " ridgelets"
@@ -1114,6 +1381,7 @@ write(*,*) " SHAPE ", shape( peaks%i )
        write(*,*) "    stopped at panel edge : ", COUNT( istop_rdg == 3 )
        write(*,*) "    stopped in a 2-cycle  : ", COUNT( istop_rdg == 4 )
        write(*,*) "    mean passes per peak  : ", REAL( SUM( niter_rdg ) ) / REAL( MAX( 1, npeaks ) )
+       if ( ridge_iter_min > 1 ) write(*,*) "    minimum passes forced : ", ridge_iter_min
     end if
 
 900 format( a1, "  Analyzed Ridges (original) ",i8," out of ",i8,"  NSWx=",i3," mxdis=",f8.2 )
@@ -1620,6 +1888,13 @@ subroutine ANISO_ANA_3( SUB3, M3, NSWY, IPK )
   integer   :: nrw, mw, ia, ileft, iright
   integer   :: nsw_eff, i0d, i1d
   logical   :: lflat
+  ! ++jtb Dec 19 2026: lfw_relocate
+  real(r8)  :: ang00_3, xshft_3
+  integer   :: iapex_3, iapexoff_3
+  integer   :: nnd            ! ++jtb Dec 21 2026
+  ! ++jtb Dec 21 2026: crest from the wedge3 span
+  integer   :: iLc, iRc, jc
+  real(RPX) :: mnt3, var3, rmn3, rvr3
 
   rot3 = rotbyx( sub3, 2*m3+1, anglx(ipk) )
   where( rot3 < -8000. ) rot3 = 0.
@@ -1713,6 +1988,129 @@ subroutine ANISO_ANA_3( SUB3, M3, NSWY, IPK )
   end if
 
   !---------------------------------------------------------------------------
+  ! ++jtb Dec 19 2026: RELOCATE (xspk,yspk) ONTO THE WEDGE APEX (lfw_relocate).
+  ! xwedge3_list(2,ipk) is the apex offset in CELLS along the rotated x axis,
+  ! i.e. normal to the ridge, measured from the profile centre (m3+1, laid on
+  ! NINT(xspk,yspk)). ridgeshift maps such an offset to the cube frame as
+  !     xspk = xs + xshft*cos(ang) ;  yspk = ys - xshft*sin(ang)
+  ! and rot3 here was built with the SAME anglx(ipk), so the convention carries
+  ! over unchanged. Applied as an increment: a zero offset is a no-op.
+  !
+  ! Held back (counted in nlfw_held, left where ANISO_ANA_2 put them):
+  !   - no lowest-foot wedge at all (the branch above)
+  !   - the apex is not a local max of the raw profile: find_feet's 'highest
+  !     node' fallback fired because the refined list had no interior maximum
+  !   - the move would go DOWNHILL, the apex being a node and the old centre
+  !     possibly sitting between nodes on a steeper stretch
+  ! Safe to write xspk/yspk here: ANISO_ANA_3 runs after the ridge_iter loop
+  ! has exited, and nothing re-reads this ridgelet's centre in this pass.
+  !---------------------------------------------------------------------------
+  if ( lfw_relocate ) then
+     if ( ipeak > 0 .and. ifoot(1) > 0 .and. ifoot(2) > 0 .and. &
+          xwedge3_list(2,ipk) /= 0 .and. anglx(ipk) > -900._r8 ) then
+        iapex_3 = (m3+1) + xwedge3_list(2,ipk)
+        if ( iapex_3 > 1 .and. iapex_3 < n3 .and. &
+             prof3(iapex_3) >= prof3(iapex_3-1) .and. &
+             prof3(iapex_3) >= prof3(iapex_3+1) .and. &
+             prof3(iapex_3) >= prof3(m3+1) ) then
+           ang00_3    = anglx(ipk) * ( 2._r8*ACOS(0._r8) ) / 180._r8
+           iapexoff_3 = xwedge3_list(2,ipk)
+           xshft_3    = REAL( iapexoff_3, r8 )
+           xspk(ipk) = xspk(ipk) + xshft_3 * COS( ang00_3 )
+           yspk(ipk) = yspk(ipk) - xshft_3 * SIN( ang00_3 )
+           ! ++jtb Dec 20 2026: the centre has moved to the apex, so the stored
+           ! offsets must be re-referenced to it -- the apex is now at 0. Doing
+           ! it HERE, rather than special-casing paint_shapes, keeps every later
+           ! consumer consistent: layer_profi builds its scan window as
+           ! sL = PSW+1+xwedge3_list(1), sR = PSW+1+xwedge3_list(3), and that
+           ! window has to sit where the wedge was actually painted. Shifting
+           ! only the painting left crestv and the visible-foot scan reading a
+           ! window displaced by the apex offset, which inflated mxdis_eff for
+           ! 4.59% of visible ridgelets (to 36x in the worst case).
+           ! hwdth/riseq/fallq/mxdis_lfw are DIFFERENCES, so they are unchanged.
+           xwedge3_list(1,ipk) = xwedge3_list(1,ipk) - iapexoff_3
+           xwedge3_list(3,ipk) = xwedge3_list(3,ipk) - iapexoff_3
+           xwedge3_list(2,ipk) = 0
+           nlfw_moved = nlfw_moved + 1
+        else
+           nlfw_held = nlfw_held + 1
+        end if
+     end if
+  end if
+
+  !---------------------------------------------------------------------------
+  ! ++jtb Dec 19 2026: SHAPE SCALARS FROM THE LOWEST-FOOT WEDGE (lfw_shapes).
+  ! The same four formulae ridgescales uses (ridge_utils.F90:249-252), applied
+  ! to the lowest-foot wedge instead of ANISO_ANA_2's. hwedge3 is in m and
+  ! xwedge3 in cells, matching hwedge/xwedge, so no unit conversion is needed.
+  ! Ridgelets with no lowest-foot wedge keep their ANISO_ANA_2 values.
+  !---------------------------------------------------------------------------
+  ! ++jtb Dec 20 2026: MXDIS_LFW is recorded for every ridgelet with a
+  ! two-footed lowest-foot wedge, whether or not lfw_shapes is replacing
+  ! mxdis, so the tiles carry the raw LFW height in any run.
+  if ( ipeak > 0 .and. ifoot(1) > 0 .and. ifoot(2) > 0 .and. &
+       xwedge3_list(3,ipk) > xwedge3_list(1,ipk) ) then
+     ! Same four formulae ridgescales uses (ridge_utils.F90:249-252), on the
+     ! lowest-foot wedge. fallq keeps ridgescales' sign convention, i.e.
+     ! hwedge(3)-hwedge(2), which is NEGATIVE for a peak above its right foot.
+     mxdis_lfw(ipk) = MAXVAL( hwedge3_list(:,ipk) ) - MINVAL( hwedge3_list(:,ipk) )
+     riseq_lfw(ipk) = hwedge3_list(2,ipk) - hwedge3_list(1,ipk)
+     fallq_lfw(ipk) = hwedge3_list(3,ipk) - hwedge3_list(2,ipk)
+     hwdth_lfw(ipk) = REAL( xwedge3_list(3,ipk) - xwedge3_list(1,ipk), RPX )
+  end if
+
+  if ( lfw_shapes ) then
+     if ( ipeak > 0 .and. ifoot(1) > 0 .and. ifoot(2) > 0 .and. &
+          xwedge3_list(3,ipk) > xwedge3_list(1,ipk) ) then
+        mxdis(ipk) = MAXVAL( hwedge3_list(:,ipk) ) - MINVAL( hwedge3_list(:,ipk) )
+        riseq(ipk) = hwedge3_list(2,ipk) - hwedge3_list(1,ipk)
+        fallq(ipk) = hwedge3_list(3,ipk) - hwedge3_list(2,ipk)
+        hwdth(ipk) = REAL( xwedge3_list(3,ipk) - xwedge3_list(1,ipk), RPX )
+        nlfw_shaped = nlfw_shaped + 1
+     else
+        nlfw_shape_held = nlfw_shape_held + 1
+     end if
+  end if
+
+  !---------------------------------------------------------------------------
+  ! ++jtb Dec 21 2026: CREST QUANTITIES over the lowest-foot wedge's span.
+  ! rot3's first index is cross-ridge and its second is along-crest -- the same
+  ! convention rdg_profiles_x uses when it does SUM(rot3(:,j0:j1),2). The
+  ! x-range is the wedge's two feet; the y-range is j0:j1, the UNCHANGED
+  ! along-crest window, since ANISO_ANA_3 extends the analysis cross-ridge only.
+  !---------------------------------------------------------------------------
+  if ( crest_from_wedge3 .and. &
+       ipeak > 0 .and. ifoot(1) > 0 .and. ifoot(2) > 0 ) then
+     iLc = MAX( 1,  (m3+1) + xwedge3_list(1,ipk) )
+     iRc = MIN( n3, (m3+1) + xwedge3_list(3,ipk) )
+     if ( iRc > iLc ) then
+        crst_profiles(:,ipk) = 0.
+        crst_silhous(:,ipk)  = 0.
+        do jc = j0, j1
+           crst_profiles(jc-j0+1,ipk) = SUM( rot3(iLc:iRc, jc) ) / REAL(iRc-iLc+1,RPX)
+           crst_silhous (jc-j0+1,ipk) = MAXVAL( rot3(iLc:iRc, jc) )
+        end do
+        ncrest_w3 = ncrest_w3 + 1
+
+        ! ++jtb Dec 21 2026: and, with --lfw_crest, the two scalars ridgescales
+        ! derives from the same geometry. Same formulae as ridge_utils.F90:
+        !   aniso0 = var/rotvar ;  clngt0 = min( nswy+1, aniso0*(nswy+1) )
+        ! evaluated over the wedge span instead of the full nsw window.
+        if ( lfw_crest ) then
+           mnt3 = SUM( prof3(iLc:iRc) ) / REAL(iRc-iLc+1,RPX)
+           var3 = SUM( (prof3(iLc:iRc)-mnt3)**2 ) / REAL(iRc-iLc+1,RPX)
+           rmn3 = SUM( rot3(iLc:iRc, j0:j1) ) / REAL((iRc-iLc+1)*nrow,RPX)
+           rvr3 = SUM( (rot3(iLc:iRc, j0:j1)-rmn3)**2 ) / REAL((iRc-iLc+1)*nrow,RPX)
+           if ( rvr3 > 0. ) then
+              aniso(ipk)  = var3 / rvr3
+              clngth(ipk) = MIN( REAL(nswy+1,RPX), aniso(ipk)*REAL(nswy+1,RPX) )
+              nlfw_crest  = nlfw_crest + 1
+           end if
+        end if
+     end if
+  end if
+
+  !---------------------------------------------------------------------------
   ! ++jtb Nov 21 2026: PAINT THE LOWEST-FOOT WEDGE (paint_wedge3).
   ! Rebuild the two painted wedge shapes on the 2*PSW+1 frame whose centre,
   ! index PSW+1, is laid on each painted crest cell by fleshout_profi:
@@ -1725,6 +2123,12 @@ subroutine ANISO_ANA_3( SUB3, M3, NSWY, IPK )
   !---------------------------------------------------------------------------
   if ( paint_wedge3 ) then
      if ( ipeak > 0 .and. ifoot(1) > 0 .and. ifoot(2) > 0 ) then
+        ! fleshout_profi lays frame index PSW+1 on the painted crest cell, so a
+        ! wedge built at PSW+1+xwedge3_list(:) puts its apex xwedge3_list(2)
+        ! cells off that cell -- correct, because the crest cell is the centre
+        ! those offsets are measured from. With lfw_relocate the centre has
+        ! been moved onto the apex and xwedge3_list re-referenced to match
+        ! (above), so xwedge3_list(2) is 0 and this one call is right either way.
         call paint_shapes( PSW+1+xwedge3_list(:,ipk), hwedge3_list(:,ipk) )
         nwedge3_painted = nwedge3_painted + 1
      else
@@ -1747,6 +2151,24 @@ subroutine ANISO_ANA_3( SUB3, M3, NSWY, IPK )
      nnodos_refined = nnodos_refined + 1
   end if
 
+  !---------------------------------------------------------------------------
+  ! ++jtb Dec 21 2026: the REFINED node list replaces ridgescales' nodes in the
+  ! Ridge_list (refined_nodes_in_list). Positions become cell offsets from the
+  ! centre, matching xwedge3_list. hnodes_x is rebuilt from the same list so
+  ! the NODES field and the node list describe one object; hnodes_o was
+  ! already on this basis via paint_nodes above.
+  !---------------------------------------------------------------------------
+  if ( refined_nodes_in_list .and. nr >= 2 ) then
+     nnd = MIN( nr, 2*PSW+1 )
+     if ( nr > 2*PSW+1 ) nnodes_truncated = nnodes_truncated + 1
+     nnodes_list(ipk)       = nnd
+     xnodes_list(:,ipk)     = 0
+     hnodes_list(:,ipk)     = 0.
+     xnodes_list(1:nnd,ipk) = xr(1:nnd) - (m3+1)
+     hnodes_list(1:nnd,ipk) = hr(1:nnd)
+     call paint_nodes_x( nnd, xr(1:nnd), hr(1:nnd) )
+  end if
+
 contains
 
   subroutine paint_nodes( nn, xn, hn )
@@ -1767,6 +2189,41 @@ contains
         end do
      end do
   end subroutine paint_nodes
+
+  subroutine paint_nodes_x( nn, xn, hn )
+     ! ++jtb Dec 21 2026: as paint_nodes, plus straight ramps from the end
+     ! nodes down to 0 at the frame ends -- the same treatment hwedge_x gets,
+     ! so hnodes_x and hwedge_x remain directly comparable.
+     integer,   intent(in) :: nn
+     integer,   intent(in) :: xn(nn)
+     real(RPX), intent(in) :: hn(nn)
+     integer :: a, i, i0, i1, iL, iR
+     integer :: nf
+     nf = 2*PSW+1
+     hnodes_x(:,ipk) = 0.
+     do a = 1, nn-1
+        i0 = PSW+1 + ( xn(a)   - (m3+1) )
+        i1 = PSW+1 + ( xn(a+1) - (m3+1) )
+        if ( i0 < 1 .or. i1 > nf ) cycle
+        if ( i1 <= i0 ) cycle
+        do i = i0, i1
+           hnodes_x(i,ipk) = hn(a) + (hn(a+1)-hn(a)) &
+                             * REAL(i-i0,RPX) / REAL(i1-i0,RPX)
+        end do
+     end do
+     iL = PSW+1 + ( xn(1)  - (m3+1) )
+     iR = PSW+1 + ( xn(nn) - (m3+1) )
+     if ( iL > 1 ) then
+        do i = 1, iL-1
+           hnodes_x(i,ipk) = hn(1) * REAL(i-1,RPX) / REAL(iL-1,RPX)
+        end do
+     end if
+     if ( iR < nf ) then
+        do i = iR+1, nf
+           hnodes_x(i,ipk) = hn(nn) * REAL(nf-i,RPX) / REAL(nf-iR,RPX)
+        end do
+     end if
+  end subroutine paint_nodes_x
 
   subroutine paint_shapes( xw, hw )
      integer,   intent(in) :: xw(3)        ! frame indices (1..2*PSW+1) of foot, peak, foot
@@ -2114,8 +2571,9 @@ end subroutine THINOUT_LIST
         write(31) hwdth_eff
         write(31) hwdth_eff_rise
         write(31) hwdth_eff_fall
+        write(31) ncrest_won        ! ++jtb Dec 21 2026, LAST so older readers are unaffected
         CLOSE(31)
-        write(*,*) "    appended ncrest_vis, mxdis_eff, riseq_eff, fallq_eff to ", trim(ridge_list_file)
+        write(*,*) "    appended ncrest_vis, mxdis_eff, riseq_eff, fallq_eff, ncrest_won to ", trim(ridge_list_file)
      end if
      end if
                    
@@ -2778,6 +3236,10 @@ end subroutine THINOUT_LIST
           write(*,902,advance='no') achar(13), j,ntarget
        end do
 
+      allocate( mxdlfw_tiles(ntarget,maxtiles), hwdlfw_tiles(ntarget,maxtiles), &
+                rislfw_tiles(ntarget,maxtiles), fallfw_tiles(ntarget,maxtiles), &
+                mxdeff_tiles(ntarget,maxtiles), riseff_tiles(ntarget,maxtiles), &
+                faleff_tiles(ntarget,maxtiles) )   ! ++jtb Dec 20 2026
       allocate( mxdis_tiles(ntarget,maxtiles ), aniso_tiles(ntarget,maxtiles ), & 
                 anglx_tiles(ntarget,maxtiles ), hwdth_tiles(ntarget,maxtiles ), &  
                 hwdeff_tiles(ntarget,maxtiles ), hwdefr_tiles(ntarget,maxtiles ), &
@@ -2794,6 +3256,10 @@ end subroutine THINOUT_LIST
       anglx_tiles(:,:) =-9999._r8  
       angll_tiles(:,:) =-9999._r8  
       mxdis_tiles(:,:) =-9999._r8  
+      mxdlfw_tiles(:,:)=-9999._r8 ; hwdlfw_tiles(:,:)=-9999._r8   ! ++jtb Dec 20 2026
+      rislfw_tiles(:,:)=-9999._r8 ; fallfw_tiles(:,:)=-9999._r8
+      mxdeff_tiles(:,:)=-9999._r8 ; riseff_tiles(:,:)=-9999._r8
+      faleff_tiles(:,:)=-9999._r8
       hwdth_tiles(:,:) =-9999._r8  
       hwdeff_tiles(:,:) =-9999._r8
       hwdefr_tiles(:,:) =-9999._r8
@@ -2822,6 +3288,24 @@ end subroutine THINOUT_LIST
             ! ++jtb Nov 21 2026: layered painting -> effective height, the
             ! ridgelet's largest rise above the wider wedges beneath it
             if ( lvis ) mxdis_tiles(i,ir) = mxdis_eff(ThisRidge)
+            ! ++jtb Dec 20 2026: the RAW lowest-foot wedge height alongside it.
+            ! MXDIS above is mxdis_eff (visible); this one is not reduced by
+            ! burial, so MXDIS/MXDIS_LFW is the fraction of the obstacle that
+            ! stands clear of the wedges beneath it.
+            mxdlfw_tiles(i,ir) = mxdis_lfw(ThisRidge)
+            hwdlfw_tiles(i,ir) = hwdth_lfw(ThisRidge)
+            rislfw_tiles(i,ir) = riseq_lfw(ThisRidge)
+            fallfw_tiles(i,ir) = fallq_lfw(ThisRidge)
+            ! ++jtb Dec 20 2026: explicit visible counterparts. MXDIS/HWDTH/
+            ! RISEQ/FALLQ keep whatever the flags give them (the gw_drag read
+            ! contract); these always mean the layered-painting value.
+            ! fallq_eff is built as a POSITIVE drop, so it is negated here to
+            ! match FALLQ's sign convention and stay drop-in comparable.
+            if ( lvis ) then
+               mxdeff_tiles(i,ir) =  mxdis_eff(ThisRidge)
+               riseff_tiles(i,ir) =  riseq_eff(ThisRidge)
+               faleff_tiles(i,ir) = -fallq_eff(ThisRidge)
+            end if
             aniso_tiles(i,ir) = aniso(ThisRidge)
             anglx_tiles(i,ir) = anglx(ThisRidge)
             hwdth_tiles(i,ir) = hwdth(ThisRidge)
@@ -2970,6 +3454,13 @@ end subroutine THINOUT_LIST
 
             ! Arrays consumed by wrtncdf_ridge_tiles
             call permute_row_r8( mxdis_tiles, i, n, iperm )
+            call permute_row_r8( mxdlfw_tiles, i, n, iperm )
+            call permute_row_r8( hwdlfw_tiles, i, n, iperm )
+            call permute_row_r8( rislfw_tiles, i, n, iperm )
+            call permute_row_r8( fallfw_tiles, i, n, iperm )
+            call permute_row_r8( mxdeff_tiles, i, n, iperm )
+            call permute_row_r8( riseff_tiles, i, n, iperm )
+            call permute_row_r8( faleff_tiles, i, n, iperm )
             call permute_row_r8( aniso_tiles, i, n, iperm )
             call permute_row_r8( anglx_tiles, i, n, iperm )
             call permute_row_r8( angll_tiles, i, n, iperm )
@@ -3526,7 +4017,12 @@ subroutine layer_profi( ncube, nhalo, nsw, mxdisC, anglxC, uniqidC, rrfac, wedgo
   ! magnitude costs nothing and gives the horizontal scale directly.
   integer,  allocatable :: koff(:,:,:)
   integer,  allocatable :: owner(:,:,:)
-  integer,  allocatable :: ncr(:), cstart(:), clist(:), nfill(:), order(:)
+  ! ++jtb Dec 21 2026: the former local ncr is now the module array
+  ! ncrest_won, so the count of
+  ! crest cells each ridgelet WON in the competition survives to the ridge
+  ! list. Without it ncrest_vis == 0 cannot distinguish "lost the competition
+  ! outright" from "won cells but was buried by the layering".
+  integer,  allocatable :: cstart(:), clist(:), nfill(:), order(:)
   real(r8), allocatable :: wkey(:), lowft(:)
   integer,  allocatable :: sL(:), sR(:)
   integer,  allocatable :: tx(:), ty(:), tp(:), tmp(:)
@@ -3549,17 +4045,21 @@ subroutine layer_profi( ncube, nhalo, nsw, mxdisC, anglxC, uniqidC, rrfac, wedgo
   !--------------------------------------------------------------------
   ! 1. crest cells of each ridgelet (painted crest cells: mxdisC >= 1)
   !--------------------------------------------------------------------
-  allocate( ncr(npk), cstart(npk+1), nfill(npk) )
-  ncr = 0
+  ! ++jtb Dec 21 2026: ncrest_won is a MODULE array now, so it is sized here
+  ! (where the old local ncr was) and must SURVIVE to the ridge-list write.
+  if ( allocated(ncrest_won) ) deallocate( ncrest_won )
+  allocate( ncrest_won(npk) )
+  ncrest_won = 0
+  allocate( cstart(npk+1), nfill(npk) )
   do ip=1,6 ; do j=1,ncube ; do i=1,ncube
      if ( mxdisC(i,j,ip) >= 1.0 ) then
         k = INT( uniqidC(i,j,ip) )
-        if ( k >= 1 .and. k <= npk ) ncr(k) = ncr(k) + 1
+        if ( k >= 1 .and. k <= npk ) ncrest_won(k) = ncrest_won(k) + 1
      end if
   end do ; end do ; end do
   cstart(1) = 1
   do k=1,npk
-     cstart(k+1) = cstart(k) + ncr(k)
+     cstart(k+1) = cstart(k) + ncrest_won(k)
   end do
   ncell = cstart(npk+1) - 1
   allocate( clist( MAX(ncell,1) ) )
@@ -3583,7 +4083,7 @@ subroutine layer_profi( ncube, nhalo, nsw, mxdisC, anglxC, uniqidC, rrfac, wedgo
   ! lowest-foot mode: the shapes in hwedge_o are lowest-foot wedges
   use_new = paint_wedge3 .and. ( profile_extend > 1.0_r8 )
   do k=1,npk
-     if ( ncr(k) == 0 ) cycle
+     if ( ncrest_won(k) == 0 ) cycle
      if ( use_new ) then
         if ( xwedge3_list(3,k) > xwedge3_list(1,k) ) then
            sL(k)    = PSW + 1 + xwedge3_list(1,k)
@@ -3626,7 +4126,7 @@ subroutine layer_profi( ncube, nhalo, nsw, mxdisC, anglxC, uniqidC, rrfac, wedgo
 
   do ik = 1, npk
      k = order(ik)
-     if ( ncr(k) == 0 .or. sR(k) < sL(k) ) cycle
+     if ( ncrest_won(k) == 0 .or. sR(k) < sL(k) ) cycle
      ipaint = ipaint + 1
 
      ! the stamp before rotation: 3 rows of the wedge shape, and a 1/0 mask
@@ -3745,6 +4245,8 @@ subroutine layer_profi( ncube, nhalo, nsw, mxdisC, anglxC, uniqidC, rrfac, wedgo
   if ( allocated(mxdeffC) )    deallocate( mxdeffC )
   allocate( ncrest_vis(npk), uniqvisC(ncube*ncube*6), mxdeffC(ncube*ncube*6) )
   ncrest_vis = 0 ; uniqvisC = 0._r8 ; mxdeffC = 0._r8
+  ! NB ncrest_won is deliberately NOT touched here -- it was filled in step 1
+  ! above and re-zeroing it would discard the competition counts.
   do ip=1,6 ; do j=1,ncube ; do i=1,ncube
      c = (ip-1)*ncube*ncube + (j-1)*ncube + i
      if ( surf(i,j,ip) > UNPHALF ) then
@@ -3775,7 +4277,7 @@ subroutine layer_profi( ncube, nhalo, nsw, mxdisC, anglxC, uniqidC, rrfac, wedgo
   end where
 
   nvis_rdg = COUNT( ncrest_vis > 0 )
-  nburied  = COUNT( ncr > 0 .and. ncrest_vis == 0 )
+  nburied  = COUNT( ncrest_won > 0 .and. ncrest_vis == 0 )
   write(*,*) " Layered wedge painting (layer_wedges): ridgelets painted ", ipaint
   write(*,*) "    with visible crest ", nvis_rdg, " ; fully buried ", nburied
   write(*,*) "    crest cells ", ncell, " ; visible ", COUNT( uniqvisC > 0._r8 )
@@ -3784,7 +4286,7 @@ subroutine layer_profi( ncube, nhalo, nsw, mxdisC, anglxC, uniqidC, rrfac, wedgo
        SUM( mxdis_eff/MAX(mxdis,1._r8), mask = ( ncrest_vis > 0 .and. mxdis > 0. ) ) / REAL(kp,r8)
 
   deallocate( surf, kmax, owner, koff, tx, ty, tp )
-  deallocate( ncr, cstart, nfill, clist, wkey, lowft, sL, sR, order )
+  deallocate( cstart, nfill, clist, wkey, lowft, sL, sR, order )
 
 contains
 
@@ -4148,6 +4650,10 @@ function paintridge2cube ( axr, ncube,nhalo,nsw, lzerovalley, crest_length, cres
    mxvry=0.
   allocate( mxdis(npeaks) )
    mxdis=0.
+  allocate( mxdis_lfw(npeaks), hwdth_lfw(npeaks), &
+            riseq_lfw(npeaks), fallq_lfw(npeaks) )          ! ++jtb Dec 20 2026
+       mxdis_lfw=-9999._r8 ; hwdth_lfw=-9999._r8
+       riseq_lfw=-9999._r8 ; fallq_lfw=-9999._r8
   allocate( mxds2(npeaks) )
    mxds2=0.
   allocate( anglx(npeaks) )
@@ -4266,9 +4772,10 @@ function paintridge2cube ( axr, ncube,nhalo,nsw, lzerovalley, crest_length, cres
   allocate( RefFac(npeaks) )
    RefFac=1.0
  
-  allocate( hnodes_list( PSW+1, npeaks ) )
+  ! ++jtb Dec 21 2026: 2*PSW+1 slots, for ANISO_ANA_3's refined node list
+  allocate( hnodes_list( 2*PSW+1, npeaks ) )
        hnodes_list(:,:)=0.d+0
-  allocate( xnodes_list( PSW+1, npeaks ) )
+  allocate( xnodes_list( 2*PSW+1, npeaks ) )
        xnodes_list(:,:)=0
   allocate( nnodes_list( npeaks ) )
        nnodes_list(:)=0

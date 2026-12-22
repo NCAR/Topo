@@ -3,3 +3,16 @@
 .ipynb_checkpoints
 */__pycache__
 __pycache__
+cases/
+cube_to_target/*bak*
+cube_to_target/git_version.o
+# local scratch, build output and run products
+commit_msg.txt
+*.o
+*.mod
+*.bak_*
+*~
+cube_to_target/cube_to_target
+cube_to_target/git_version.F90
+topodrv.o*
+topoarch.o*

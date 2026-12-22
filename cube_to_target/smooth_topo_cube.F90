@@ -18,6 +18,7 @@ PUBLIC smooth_intermediate_topo_wrap
 PUBLIC gauss_sigma_km, max_gauss
 PUBLIC gauss_scale_km, gauss_strength, gauss_angle
 PUBLIC gauss_scale_smooth_cells
+PUBLIC gauss_blur_cube            ! ++jtb Dec 19 2026
 
   !---------------------------------------------------------------------------
   ! ++jtb Nov 2026: index-space Gaussian ridge-scale analysis of terr_dev
@@ -1248,6 +1249,71 @@ subroutine gauss_scale_analysis( dev, ncube )
   call smooth_gauss_scale_log( ncube, gauss_scale_smooth_cells )
 
 end subroutine gauss_scale_analysis
+
+!=============================================================================
+!=============================================================================
+subroutine gauss_blur_cube( fld, ncube, sigma_km, out )
+!=============================================================================
+! ++jtb Dec 19 2026: isotropic Gaussian blur of a cubed-sphere field, in index
+! space, per face, exactly as gauss_scale_analysis filters terr_dev: a halo
+! filled by CubedSphereFillHalo_Linear_extended and two separable 1-D passes
+! with a 4-sigma kernel. No cross-panel kernel beyond the halo depth.
+!
+! Used to build the field the COARSE seed pass scans (--coarse_seed_scale).
+! The blur is for FINDING features only -- the ridge analysis that follows
+! still runs on the raw terr_dev, so wedge heights are never reduced by it.
+!=============================================================================
+  implicit none
+  integer,  intent(in)  :: ncube
+  real(r8), intent(in)  :: fld(ncube,ncube,6)
+  real(r8), intent(in)  :: sigma_km
+  real(r8), intent(out) :: out(ncube,ncube,6)
+
+  real(r8), allocatable :: halo(:,:), tmp(:,:), blur(:,:), w(:)
+  real(r8) :: dx_km, s, pi
+  integer  :: np, j, k, m, nh
+  ! same radius gauss_scale_analysis uses, so the seed blur and the scale
+  ! ladder share one geometry (note ridge_ana uses 6371.0 for its own dx)
+  real(r8), parameter :: rearth_km = 6371.22_r8
+
+  pi    = 4.0_r8*ATAN(1.0_r8)
+  dx_km = rearth_km*(0.5_r8*pi)/real(ncube,r8)
+  s     = sigma_km/dx_km
+  m     = CEILING( 4.0_r8*s )
+  nh    = m + 1
+
+  write(*,*) " gauss_blur_cube: sigma ",sigma_km," km = ",s," cells; kernel +/-",m
+
+  allocate( w(-m:m) )
+  do k = -m, m
+     w(k) = EXP( -0.5_r8*(real(k,r8)/s)**2 )
+  end do
+  w = w/SUM(w)
+
+  allocate( halo(1-nh:ncube+nh, 1-nh:ncube+nh) )
+  allocate( tmp (0:ncube+1,     -m:ncube+1+m) )
+  allocate( blur(0:ncube+1,      0:ncube+1  ) )
+
+  do np = 1, 6
+     call CubedSphereFillHalo_Linear_extended( fld, halo, np, ncube+1, nh )
+     tmp(:, -m:ncube+1+m) = 0.0_r8
+     do j = -m, ncube+1+m
+        do k = -m, m
+           tmp(0:ncube+1, j) = tmp(0:ncube+1, j) + w(k)*halo(k:ncube+1+k, j)
+        end do
+     end do
+     blur = 0.0_r8
+     do j = 0, ncube+1
+        do k = -m, m
+           blur(:, j) = blur(:, j) + w(k)*tmp(:, j+k)
+        end do
+     end do
+     out(1:ncube,1:ncube,np) = blur(1:ncube,1:ncube)
+  end do
+
+  deallocate( w, halo, tmp, blur )
+
+end subroutine gauss_blur_cube
 
 !=============================================================================
 subroutine smooth_gauss_scale_log( ncube, nbox )

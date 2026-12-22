@@ -29,6 +29,72 @@ def parse_arguments():
                              "gauss_scale_km (default 5, i.e. 5x5). 0, 1 or 2 "
                              "turn the smoothing off; even values are rounded "
                              "up to stay centred.")
+    parser.add_argument("--coarse_seed_scale", type=float, default=None,
+                        help="Gaussian sigma in km used to blur terr_dev "
+                             "BEFORE the seed search, so seeds land on broad "
+                             "ridge crests rather than on individual summits. "
+                             "The ridge analysis itself still runs on the raw "
+                             "terr_dev, so wedge heights are unaffected. "
+                             "0 (default) = off. Tag '_Cs##'.")
+    parser.add_argument("--coarse_seed_block", type=int, default=None,
+                        help="Seed block size in cells, overriding "
+                             "MAX(4,NINT(nsw/8)) (= 5 at nsw=42). Seed "
+                             "spacing should scale with coarse_seed_scale or "
+                             "many seeds land on the same broad ridge. "
+                             "0 (default) = off. Tag '_Cb##'.")
+    parser.add_argument("--sigma_floor", type=float, default=None,
+                        help="Floor in km on the gauss_scale that sizes the "
+                             "adaptive window, so nswx comes from "
+                             "MAX(sigma, sigma_floor). Lets a seed on a "
+                             "small-scale summit still be analysed with a "
+                             "window wide enough to see the range. "
+                             "0 (default) = off. Tag '_Sm##'.")
+    parser.add_argument("--ridge_iter_min", type=int, default=None,
+                        help="Minimum passes of the ridge_iter loop before the "
+                             "convergence exits may fire, so every ridgelet "
+                             "gets at least this many. One pass already "
+                             "contains a shift and a re-centre, so ~90%% exit "
+                             "after a single pass; forcing 2 tests whether "
+                             "that answer is a fixed point or just where the "
+                             "loop stopped. The panel-edge exit and the "
+                             "ridge_iter cap still fire. Must not exceed "
+                             "ridge_iter. 1 (default) = off. Tag '_Im##'.")
+    parser.add_argument("--lfw_crest", action="store_true", default=False,
+                        help="Recompute aniso and clngth in ANISO_ANA_3 over "
+                             "the lowest-foot wedge's span, using the same "
+                             "formulae ridgescales uses (aniso = var/rotvar, "
+                             "clngth = min(nswy+1, aniso*(nswy+1))), so they "
+                             "describe the same terrain as mxdis/hwdth. The "
+                             "crest PROFILES are rebuilt from the wedge3 span "
+                             "regardless; this flag adds the two scalars. "
+                             "clngth sets the crest-competition claim box "
+                             "length and mxdis*aniso the dedup ranking, so "
+                             "this is NOT bit-for-bit. Off by default. "
+                             "Tag '_Lc1'.")
+    parser.add_argument("--lfw_shapes", action="store_true", default=False,
+                        help="Take mxdis, hwdth, riseq and fallq from the "
+                             "lowest-foot wedge in ANISO_ANA_3 instead of "
+                             "ANISO_ANA_2's wedge, by the same formulae, so "
+                             "the list, the painting and the tiles all "
+                             "describe one wedge. riseq/fallq are only "
+                             "reported, but mxdis and hwdth set the crest "
+                             "competition's claim box value and width, and "
+                             "the dedup ranking and validity filters, so this "
+                             "changes results broadly. Needs "
+                             "profile_extend > 1. NOT bit-for-bit. Off by "
+                             "default. Tag '_Ls1'.")
+    parser.add_argument("--lfw_relocate", action="store_true", default=False,
+                        help="Move each ridgelet's (xspk,yspk) onto the apex "
+                             "of its lowest-foot wedge in ANISO_ANA_3, using "
+                             "ridgeshift's convention. ANISO_ANA/ANISO_ANA_2 "
+                             "set the geolocation; this is a one-cell-class "
+                             "touch-up on top (about 35%% of ridgelets move, "
+                             "mostly by one cell). Moves that are not a local "
+                             "max of the raw profile, or that would go "
+                             "downhill, are held back. Needs "
+                             "profile_extend > 1. Changes the crest "
+                             "competition, so NOT bit-for-bit. Off by "
+                             "default. Tag '_Lr1'.")
     parser.add_argument("--ridge_pshift_tol", type=float, default=None,
                         help="Convergence tolerance on pshift, in cube cells. "
                              "With this > 0 the ridge_iter loop continues "
@@ -142,6 +208,48 @@ def gauss_smooth_tag(gauss_smooth):
     """
     g = 5 if gauss_smooth is None else int(gauss_smooth)
     return f"_Gs{g:02d}"
+
+def coarse_seed_tags(coarse_seed_scale, coarse_seed_block, sigma_floor):
+    """
+    '_Cs##', '_Cb##', '_Sm##' -- emitted only when active, so default runs
+    keep their existing names. Must stay byte-identical to cube_to_target.F90:
+
+        write( str, "('_Cs',i0.2)" ) NINT( coarse_seed_scale )
+        write( str, "('_Cb',i0.2)" ) coarse_seed_block
+        write( str, "('_Sm',i0.2)" ) NINT( sigma_floor )
+    """
+    t = ""
+    if coarse_seed_scale is not None and coarse_seed_scale > 0.0:
+        t += f"_Cs{int(math.floor(float(coarse_seed_scale) + 0.5)):02d}"
+    if coarse_seed_block is not None and int(coarse_seed_block) > 0:
+        t += f"_Cb{int(coarse_seed_block):02d}"
+    if sigma_floor is not None and sigma_floor > 0.0:
+        t += f"_Sm{int(math.floor(float(sigma_floor) + 0.5)):02d}"
+    return t
+
+def ridge_iter_min_tag(ridge_iter_min):
+    """'_Im##' when >1, nothing when 1 or unset. Must match cube_to_target.F90."""
+    if ridge_iter_min is None or int(ridge_iter_min) <= 1:
+        return ""
+    return f"_Im{int(ridge_iter_min):02d}"
+
+def lfw_crest_tag(lfw_crest):
+    """'_Lc1' when on, nothing when off. Must match cube_to_target.F90."""
+    return "_Lc1" if lfw_crest else ""
+
+def lfw_shapes_tag(lfw_shapes):
+    """
+    '_Ls1' when on, nothing when off, so default run names are unchanged.
+    Must stay byte-identical to the tag cube_to_target.F90 appends.
+    """
+    return "_Ls1" if lfw_shapes else ""
+
+def lfw_relocate_tag(lfw_relocate):
+    """
+    '_Lr1' when on, nothing when off, so default run names are unchanged.
+    Must stay byte-identical to the tag cube_to_target.F90 appends.
+    """
+    return "_Lr1" if lfw_relocate else ""
 
 def pshift_tol_tag(ridge_pshift_tol):
     """
@@ -285,7 +393,8 @@ def gridInfo(grid):
 
     return Res
 
-def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, scrip_gll=None, yfac=None , development_diags=False, ridge_window_ratio=None, fine_smoothing_scale=None, ridge_iter=None, wedge_method=None, gauss_scales=None, adaptive_window=None, ynudge=None, profile_extend=None, gauss_smooth=None, wedge_search=None, crest_perp_angle=None, ridge_pshift_tol=None ):
+def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, scrip_gll=None, yfac=None , development_diags=False, ridge_window_ratio=None, fine_smoothing_scale=None, ridge_iter=None, wedge_method=None, gauss_scales=None, adaptive_window=None, ynudge=None, profile_extend=None, gauss_smooth=None, wedge_search=None, crest_perp_angle=None, ridge_pshift_tol=None,
+                    coarse_seed_scale=None, coarse_seed_block=None, sigma_floor=None, lfw_relocate=False, lfw_shapes=False, lfw_crest=False, ridge_iter_min=None ):
     """
     Creates a command for subprocess.run, in this list form:
       Note:
@@ -382,8 +491,22 @@ def create_command(ogrid=None, cstopo=None, smoothing_scale=None, scrip=None, sc
         if int(gauss_smooth) != 5:
             command.append(f"--gauss_smooth={int(gauss_smooth)}")
 
+    if coarse_seed_scale is not None and coarse_seed_scale > 0.0:
+        command.append(f"--coarse_seed_scale={coarse_seed_scale}")
+    if coarse_seed_block is not None and int(coarse_seed_block) > 0:
+        command.append(f"--coarse_seed_block={int(coarse_seed_block)}")
+    if sigma_floor is not None and sigma_floor > 0.0:
+        command.append(f"--sigma_floor={sigma_floor}")
     if ridge_pshift_tol is not None and ridge_pshift_tol > 0.0:
         command.append(f"--ridge_pshift_tol={ridge_pshift_tol}")
+    if lfw_relocate:
+        command.append("--lfw_relocate")
+    if lfw_shapes:
+        command.append("--lfw_shapes")
+    if lfw_crest:
+        command.append("--lfw_crest")
+    if ridge_iter_min is not None and int(ridge_iter_min) > 1:
+        command.append(f"--ridge_iter_min={int(ridge_iter_min)}")
     if crest_perp_angle is not None and abs(crest_perp_angle - 90.0) > 1.0e-6:
         if not (0.0 <= crest_perp_angle <= 90.0):
             raise ValueError(
@@ -486,6 +609,17 @@ def main():
     else:
         gauss_smooth = config.get("gauss_smooth", None)
 
+    coarse_seed_scale = (args.coarse_seed_scale if args.coarse_seed_scale is not None
+                         else config.get("coarse_seed_scale", None))
+    coarse_seed_block = (args.coarse_seed_block if args.coarse_seed_block is not None
+                         else config.get("coarse_seed_block", None))
+    sigma_floor       = (args.sigma_floor if args.sigma_floor is not None
+                         else config.get("sigma_floor", None))
+    lfw_relocate      = bool(args.lfw_relocate or config.get("lfw_relocate", False))
+    lfw_shapes        = bool(args.lfw_shapes or config.get("lfw_shapes", False))
+    lfw_crest         = bool(args.lfw_crest or config.get("lfw_crest", False))
+    ridge_iter_min    = (args.ridge_iter_min if args.ridge_iter_min is not None
+                         else config.get("ridge_iter_min", None))
     if args.ridge_pshift_tol is not None:
         ridge_pshift_tol = args.ridge_pshift_tol
     else:
@@ -540,6 +674,11 @@ def main():
     print(f"Wedge search window (x nswx): {wedge_search if wedge_search is not None else 1.0}")
     print(f"Crest perp angle (deg, 90=off): {crest_perp_angle if crest_perp_angle is not None else 90.0}")
     print(f"pshift tol (cells, 0=off): {ridge_pshift_tol if ridge_pshift_tol is not None else 0.0}")
+    print(f"coarse seed: scale {coarse_seed_scale} km, block {coarse_seed_block} cells, sigma_floor {sigma_floor} km")
+    print(f"lfw_relocate (apex recentre): {lfw_relocate}")
+    print(f"lfw_shapes (LFW mxdis/hwdth/riseq/fallq): {lfw_shapes}")
+    print(f"lfw_crest (ANISO_ANA_3 aniso/clngth): {lfw_crest}")
+    print(f"ridge_iter_min (passes, 1=off): {ridge_iter_min if ridge_iter_min is not None else 1}")
     print(f"gauss_scale smoothing box: {gauss_smooth if gauss_smooth is not None else 5}")
     print(f"Fine Smoothing Scale: {fine_smoothing_scale if fine_smoothing_scale else 'off'}")
     print(f"Tag: {tag}")
@@ -551,7 +690,7 @@ def main():
     # directory instead of recompiling over the previous run. At the
     # default ratio of 1.0 the tag is empty and case names are unchanged.
     #------------------------------------------------------------------
-    case = f"{ogrid}_Sco{smoothing_scale}" f"{fine_smoothing_tag(fine_smoothing_scale)}" f"{ridge_window_tag(ridge_window_ratio)}{ridge_iter_tag(ridge_iter)}{adaptive_window_tag(adaptive_window)}{wedge_method_tag(wedge_method)}{ynudge_tag(ynudge)}{profile_extend_tag(profile_extend)}{gauss_smooth_tag(gauss_smooth)}{wedge_search_tag(wedge_search)}{crest_perp_tag(crest_perp_angle)}{pshift_tol_tag(ridge_pshift_tol)}_{tag}"
+    case = f"{ogrid}_Sco{smoothing_scale}" f"{fine_smoothing_tag(fine_smoothing_scale)}" f"{ridge_window_tag(ridge_window_ratio)}{ridge_iter_tag(ridge_iter)}{adaptive_window_tag(adaptive_window)}{wedge_method_tag(wedge_method)}{ynudge_tag(ynudge)}{profile_extend_tag(profile_extend)}{gauss_smooth_tag(gauss_smooth)}{wedge_search_tag(wedge_search)}{crest_perp_tag(crest_perp_angle)}{pshift_tol_tag(ridge_pshift_tol)}{coarse_seed_tags(coarse_seed_scale, coarse_seed_block, sigma_floor)}{lfw_relocate_tag(lfw_relocate)}{lfw_shapes_tag(lfw_shapes)}{lfw_crest_tag(lfw_crest)}{ridge_iter_min_tag(ridge_iter_min)}_{tag}"
     print(case)
     case_dir = os.path.join("..", "cases", case)
 
@@ -643,6 +782,13 @@ def main():
                              wedge_search=wedge_search,
                              crest_perp_angle=crest_perp_angle,
                              ridge_pshift_tol=ridge_pshift_tol,
+                             coarse_seed_scale=coarse_seed_scale,
+                             coarse_seed_block=coarse_seed_block,
+                             sigma_floor=sigma_floor,
+                             lfw_relocate=lfw_relocate,
+                             lfw_shapes=lfw_shapes,
+                             lfw_crest=lfw_crest,
+                             ridge_iter_min=ridge_iter_min,
                              gauss_smooth=gauss_smooth )
         
     subprocess.run(command, check=True)

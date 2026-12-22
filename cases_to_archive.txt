@@ -1,0 +1,82 @@
+# Cases to move to /glade/campaign/work/juliob/TopoFiles/cases and symlink back.
+# One directory name per line. Lines starting with # are ignored.
+#
+# Grouped by the code version that produced them (GIT_DESCRIBE in the topo .nc).
+# Everything here is PRESERVED, not deleted -- the symlink keeps every absolute
+# path working, including the bnd_topo paths in GW_UnitTest/cases/*/drv_in.
+
+# --- Italy / Gatlinburg DSW lineage -----------------------------------------
+# jtb-ridge-opts-v1 tag: "--wedge_method=1 and ridge_iter=1 exactly reproduces
+# tiles for Italy DSW and Gatlinburg DSW: As in ne30pg3_Sco100_Rw050_v202_rch1p0_e01"
+# Verified 2026-12-20: these five reproduce that reference EXACTLY (MXDIS and
+# HWDTH bit-for-bit). Three also hold topo_smooth_snapshots_*.nc, which exists
+# nowhere else.
+ne30pg3_Sco100_Rw050_Wm1_smooth_snaps_v206_e03
+ne30pg3_Sco100_Rw050_Wm1_smooth_dev_snaps_v206_e04
+ne30pg3_Sco100_Rw050_Wm1_smooth_dev_snaps_v206_e05
+ne30pg3_Sco100_Rw050_Wm1_smooth_gauss_scale_v207_e05
+ne30pg3_Sco100_Rw050_Wm1_v206_e02
+
+# --- jtb-ridge-opts-v1-1 / -2 (v300-v303 development) -----------------------
+ne30pg3_Sco100_Aw50_Wm1_adptv_window_v300_e01
+ne30pg3_Sco100_It02_Aw50_Wm1_adptv_window_v300_e02
+ne30pg3_Sco100_It02_Aw50_Wm1_adptv_window_v301_e01
+ne30pg3_Sco100_It03_Aw50_Wm1_adptv_window_v301_e02
+ne30pg3_Sco100_It02_Aw50_Wm1_adptv_window_v302_e01
+ne30pg3_Sco100_It02_Aw50_adptv_window_v302_e02
+ne30pg3_Sco100_It03_Aw50_Wm1_adptv_window_v302_e03
+ne30pg3_Sco100_It03_Aw50_Wm1_Yn00_adptv_window_v303_e01
+ne30pg3_Sco100_It03_Aw50_Wm1_Yn05_adptv_window_v303_e02
+
+# --- jtb-tiles-v1.1-* (v204, v205 wedge development) ------------------------
+ne30pg3_Sco100_Rw050_v204_ndguard_e01
+ne30pg3_Sco100_Rw050_v205_new_wedge_e01
+ne30pg3_Sco100_Rw050_v205_new_wedge_e02
+ne30pg3_Sco100_Rw050_v205_new_wedge_e03
+ne30pg3_Sco100_Rw050_v205_new_wedge_e04
+ne30pg3_Sco100_Rw050_It02_v205_new_wedge_e05
+ne30pg3_Sco100_Rw050_It02_Wm1_v206_e01
+
+# --- jtbDevelBranch-fire-v1-3 / -4 (v200, v201) -----------------------------
+ne30pg3_Sco100_Sfi6_v200_rch0p5
+ne30pg3_Sco100_Sfi6_v200_rch1p0
+ne30pg3_Sco100_Sfi6_v200_rch1p0_e02
+ne30pg3_Sco100_Rw025_v200_rch1p0_e02
+ne30pg3_Sco100_Rw050_v200_rch1p0_e02
+ne30pg3_Sco100_v201_rch1p0_e01
+
+# --- 'help-*' : built from an UNTAGGED state, least reproducible ------------
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_adptv_window_v304_e01
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_adptv_window_v304_e02
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_adptv_window_v305_e01
+
+# --- jtb-adaptive-window-v1 / jtb-layered-painting-v1 (v306-v310) -----------
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_scale_pnt_v306_e01
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_scale_pnt_v307_e01
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_Ws10_scale_pnt_v308_e01
+ne30pg3_Sco100_It03_Aw50_Wm1_Yn00_Px20_Gs05_Ws10_scale_pnt_v309_e01
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_Ws10_scale_pnt_v310_e01
+ne30pg3_Sco100_It02_Aw50_Wm1_Yn00_Px20_Gs05_Ws10_scale_pnt_v310_e02
+ne30pg3_Sco100_Rw050_It02_Aw50_Wm1_Yn00_Px20_Gs05_Ws10_scale_pnt_v310_e03
+ne30pg3_Sco100_Rw050_It02_Aw50_Wm1_Yn00_Px20_Gs05_Ws10_Cp45_scale_pnt_v310_e04
+
+# --- NCAR_Topo_2_0_2-56 and old Sfi6 tests ----------------------------------
+ne30pg3_Sco100_Sfi6_v10_test
+ne30pg3_Sco100_Sfi6_v11_test
+
+# --- unfinished: no topo .nc was ever written -------------------------------
+ne30pg3_Sco100_w_tiles
+ne30pg3_Sco100_small_rdgs_w_tiles
+
+# --- NOT listed, deliberately -----------------------------------------------
+# Active comparison set, left on /glade/work:
+#   ..._Cp45_scale_pnt_v310_e05        (already moved by hand)
+#   ..._Pt20_v312_e04                  (baseline for v314)
+#   ..._Cs25_Cb12_Sm20_v313_e01        (blur)
+#   ..._Cs25_Sm20_v313_e02             (blur)
+#   ..._Lr1_Ls1_v314_e01 / _v314_e02   (LFW; e02 in flight)
+# GW_UnitTest bnd_topo dependencies (safe to move later, symlink keeps paths):
+#   ne30pg3_Sco100_Rw025_v202_rch1p0_e01
+#   ne30pg3_Sco100_Rw050_v202_rch1p0_e01
+#   ne30pg3_Sco100_v202_rch1p0_e01
+#   ne30pg3_Sco100_Rw050_It02_Aw50_..._Cp45_scale_pnt_v311_e01
